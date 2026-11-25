@@ -25,6 +25,10 @@ infrastructure together.
   was taken as the type, so the items of several impl blocks shared one id and
   all but one were lost. The parent is now the name of the type (`Value`,
   `f32`, and `slice` for `[T]`). V2 spaces only (#39).
+- Items in an inline Rust module (`mod tests { ... }`) had a parent that no
+  component had. The module is now a `module` component. A plain call never
+  links to a module, so `unbounded()` still reaches `fn unbounded` when a
+  `mod unbounded` exists. V2 spaces only (#39).
 
 ## [1.2.1] - 2026-12-13
 
