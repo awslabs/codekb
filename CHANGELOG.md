@@ -29,6 +29,15 @@ infrastructure together.
   component had. The module is now a `module` component. A plain call never
   links to a module, so `unbounded()` still reaches `fn unbounded` when a
   `mod unbounded` exists. V2 spaces only (#39).
+- The methods of a Rust `impl` block for a type that the file does not
+  declare (`impl Value` in `parse.rs` for a `Value` in `value.rs`, `impl
+  From<Value> for String`, or an impl for a type parameter or a primitive
+  type) had a parent that no component had. The impl block is now an
+  `implementation` component, one per type and file, and its methods hang
+  under it. A backend without this change can't load a space that has such a
+  component, and a refresh with this change adds them to spaces indexed
+  before. After a rollback, index those spaces again, and don't let an old and
+  a new backend read one store. V2 spaces only (#39).
 
 ## [1.2.1] - 2026-12-13
 
