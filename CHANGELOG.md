@@ -19,6 +19,12 @@ infrastructure together.
   indexed as a method, so a `self.helper()` call meant for a method of a type
   could be linked to it. It is now a function, and a call by its path
   (`tests::helper()`) is still linked to it (#39).
+- The parent of a method in a Rust `impl` block was built from the text of
+  the type, so `impl Display for &'a mut Value` gave the parent `'a mut
+  Value`. In an `impl` for a primitive type (`impl Float for f32`), the trait
+  was taken as the type, so the items of several impl blocks shared one id and
+  all but one were lost. The parent is now the name of the type (`Value`,
+  `f32`, and `slice` for `[T]`). V2 spaces only (#39).
 
 ## [1.2.1] - 2026-12-13
 
