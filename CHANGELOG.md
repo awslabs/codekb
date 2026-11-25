@@ -13,6 +13,13 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Fixed
+
+- A function in an inline Rust module (`mod tests { fn helper() }`) was
+  indexed as a method, so a `self.helper()` call meant for a method of a type
+  could be linked to it. It is now a function, and a call by its path
+  (`tests::helper()`) is still linked to it (#39).
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
