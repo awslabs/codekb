@@ -52,6 +52,11 @@ infrastructure together.
   read from the syntax tree. In all spaces, a constructor of a class template
   (`Box<T>::Box`) is now a constructor, so the call graph no longer reads its
   body, as for other constructors (#39).
+- A C++ member defined outside its class inside a namespace (`void
+  Test::Run() {}` in `namespace testing`) got a parent in its own file, which
+  no component had when a header declared the class. It now hangs under the
+  class in that namespace (`testing.Test`), and its own id does not change
+  (#39).
 
 ## [1.2.1] - 2026-12-13
 
