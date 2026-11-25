@@ -29,6 +29,12 @@ infrastructure together.
   method, and the `show_dependencies` MCP tool, did not list the constructors
   that call it. Constructors are now in the call graph, so these calls, flows
   and callers appear. Constructors still get no generated description (#35).
+- A PHP `parent::method()` call was linked to the first component with that
+  name in the space, which could be in an unrelated class, and the result
+  changed with the file order. It is now linked to the member of the class
+  named in `extends`. The call gets no edge in a trait or in a class without
+  `extends`, when the parent class does not define the member itself, or when
+  `extends` names an alias from `use ... as` (#35).
 
 ## [1.2.1] - 2026-12-13
 
