@@ -38,6 +38,11 @@ infrastructure together.
   component, and a refresh with this change adds them to spaces indexed
   before. After a rollback, index those spaces again, and don't let an old and
   a new backend read one store. V2 spaces only (#39).
+- When one C or C++ file held two definitions with the same id, such as the
+  `#if` and `#else` branches of one function or two overloads that only a
+  template constraint tells apart, the second was dropped with its source and
+  calls. Both are now kept, and the second gets a number after its id. V2
+  spaces only (#39).
 
 ## [1.2.1] - 2026-12-13
 
