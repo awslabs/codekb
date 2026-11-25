@@ -43,6 +43,15 @@ infrastructure together.
   template constraint tells apart, the second was dropped with its source and
   calls. Both are now kept, and the second gets a number after its id. V2
   spaces only (#39).
+- The owner of a C++ member defined outside its class was read from the text
+  of the declaration, so a macro, a return type or template arguments became
+  part of it (`SPDLOG_INLINE std::shared_ptr<logger> logger::clone()` got the
+  owner `std.shared_ptr<logger> logger`), and a free function with a
+  qualified return type became a method (`FMT_API std::system_error
+  vwindows_error()` was a method of `std`). In V2 spaces, the owner is now
+  read from the syntax tree. In all spaces, a constructor of a class template
+  (`Box<T>::Box`) is now a constructor, so the call graph no longer reads its
+  body, as for other constructors (#39).
 
 ## [1.2.1] - 2026-12-13
 
