@@ -294,7 +294,8 @@ class TestTypeScriptIntegration:
         assert "parser_test_typescript.Calculator.calculate" in ids
         assert "parser_test_typescript.Calculator.processWithNested" in ids
 
-        assert "parser_test_typescript.Calculator.filterValid" in ids
+        # A function defined in a method's body is scoped to that method.
+        assert "parser_test_typescript.Calculator.processWithNested.filterValid" in ids
 
         assert "parser_test_typescript.DataProcessor" in ids
         assert "parser_test_typescript.DataProcessor.constructor" in ids

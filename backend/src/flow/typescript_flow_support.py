@@ -45,6 +45,16 @@ _FIELD_MODIFIERS = frozenset({"accessibility_modifier", "readonly"})
 _TYPE_ANNOTATION = "type_annotation"
 _SIMPLE_TYPE = "type_identifier"
 
+# tree-sitter-typescript and tree-sitter-javascript class-declaration nodes.
+# The declaration's name is a `type_identifier` in TypeScript and an
+# `identifier` in JavaScript; the base class hangs off a `class_heritage`
+# child, wrapped in an `extends_clause` by the TypeScript grammar.
+_CLASS_DECLARATION = "class_declaration"
+_CLASS_HERITAGE = "class_heritage"
+_EXTENDS_CLAUSE = "extends_clause"
+_CLASS_DECLARATION_NAME_TYPES = frozenset({"type_identifier", "identifier"})
+_IDENTIFIER = "identifier"
+
 
 def extract_typescript_field_types(
     root_node: Any, get_node_text_fn: NodeTextFn
@@ -105,7 +115,64 @@ def extract_typescript_field_types(
     return results
 
 
+# ── Class hierarchy ─────────────────────────────────────────────────────────
+# ``this.m()`` is a call on the caller's own object, so the receiver's type is
+# the class that holds the call site, then its parent classes. Those relations
+# are on the declaration, not on the component, so they are read from the
+# parsed tree here and handed back as plain names for the flow analyzer to
+# resolve against the indexed components.
+
+
+def extract_typescript_class_extends(
+    root_node: Any, get_node_text_fn: NodeTextFn
+) -> List[Tuple[str, int, str]]:
+    """Return ``(class_name, line, base_class_name)`` for every class with a base.
+
+    ``line`` is 1-based and matches ``Component.line_number``, so a file that
+    declares several classes can have each record attached to its own
+    component. The base is reported only when the ``extends`` clause is a
+    single identifier (``class A extends B``); a mixin call, a parenthesized
+    expression, or a namespaced name (``ns.Base``) names no class the caller
+    can be sure of, so it is left out and the resolver stops the chain there.
+    """
+    results: List[Tuple[str, int, str]] = []
+
+    # Explicit stack rather than recursion, as in extract_typescript_field_types.
+    stack = [root_node]
+    while stack:
+        node = stack.pop()
+        if node.type == _CLASS_DECLARATION:
+            name = _first_child_text_of_types(node, _CLASS_DECLARATION_NAME_TYPES, get_node_text_fn)
+            base_name = _simple_base_class_name(node, get_node_text_fn)
+            if name and base_name:
+                results.append((name, node.start_point[0] + 1, base_name))
+        stack.extend(reversed(node.children))
+    return results
+
+
 # ── internals ───────────────────────────────────────────────────────────────
+
+
+def _simple_base_class_name(class_node: Any, get_node_text_fn: NodeTextFn) -> Optional[str]:
+    """Return the identifier a class's ``extends`` clause names, if it is one."""
+    heritage = _first_child_of_type(class_node, _CLASS_HERITAGE)
+    if heritage is None:
+        return None
+    # TypeScript wraps the base in an `extends_clause`; JavaScript's grammar
+    # hangs the identifier straight off `class_heritage`.
+    clause = _first_child_of_type(heritage, _EXTENDS_CLAUSE)
+    if clause is None:
+        clause = heritage
+    return _first_child_text(clause, _IDENTIFIER, get_node_text_fn)
+
+
+def _first_child_text_of_types(
+    node: Any, type_names: frozenset, get_node_text_fn: NodeTextFn
+) -> Optional[str]:
+    for child in node.children:
+        if child.type in type_names:
+            return _text(child, get_node_text_fn)
+    return None
 
 
 def _text(node: Optional[Any], get_node_text_fn: NodeTextFn) -> Optional[str]:

@@ -68,13 +68,22 @@ from .dart_flow_support import (
     get_dart_parameter_names,
     extract_dart_field_types,
 )
-from .typescript_flow_support import extract_typescript_field_types
+from .typescript_flow_support import (
+    extract_typescript_class_extends,
+    extract_typescript_field_types,
+)
 
 
 logger = get_logger(__name__)
 
 # Languages where an unqualified call inside a class can name another member of it.
 _BARE_CALLS_REACH_MEMBERS = frozenset({"java", "csharp", "cpp", "kotlin", "dart", "c"})
+
+# Languages whose parser records a function defined inside another function with
+# the enclosing function as its parent. A closure or a function held by a local
+# variable is then visible only inside that function, never under its bare name
+# in the rest of the repository.
+_NESTED_FUNCTIONS_ARE_LOCAL = frozenset({"typescript", "javascript"})
 
 
 class FlowAnalyzer(IFlowAnalyzer):
@@ -111,6 +120,8 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._ids_by_file_and_name: Dict[Tuple[Path, str], List[Tuple[str, Optional[str]]]] = (
             defaultdict(list)
         )
+        # TS/JS callables that create a local scope; see _build_component_lookup.
+        self._typescript_function_scope_ids: Set[str] = set()
         self._depth_cache: Optional[Dict[str, Any]] = None  # Cache for call graph depths
 
     def build_call_graph(
@@ -418,11 +429,6 @@ class FlowAnalyzer(IFlowAnalyzer):
                 if comp.attributes.is_extension:
                     self._extension_methods_by_name.setdefault(simple_name, comp.id)
 
-            # Preserve the existing first-component-wins behavior for an
-            # ambiguous unqualified simple name.
-            if simple_name not in component_lookup:
-                component_lookup[simple_name] = comp.id
-
             if (
                 comp.type == ComponentType.CONSTRUCTOR
                 and comp.language == "dart"
@@ -473,6 +479,7 @@ class FlowAnalyzer(IFlowAnalyzer):
         # mechanisms below are the only ways a qualified call resolves.
         self._add_instance_attribute_mappings(component_lookup, components, methods_by_class_suffix)
         self._build_scoped_lookup(component_lookup, components)
+        self._add_typescript_this_mappings(component_lookup, components)
 
         return component_lookup
 
@@ -573,14 +580,151 @@ class FlowAnalyzer(IFlowAnalyzer):
     def _build_scoped_lookup(
         self, component_lookup: Dict[str, str], components: List[Component]
     ) -> None:
-        """Build nested-function aliases without parent-by-child cross scans."""
-        component_ids = {comp.id for comp in components}
-        for nested in components:
-            parent_id = nested.parent_component
-            if not parent_id or parent_id not in component_ids:
+        """Build the bare-name and nested-function indexes without cross scans.
+
+        A component nested in a function (a closure, or a function held by a
+        local variable) is visible only inside that function and the functions
+        nested in it, so it gets only the key ``<parent id>::<name>``. Every
+        other component also keeps the first-component-wins key under its bare
+        simple name.
+
+        A bare name is registered here rather than in the first pass so the
+        TS/JS local check can see every function scope at once: a bare call in
+        another function must not reach a parameter's or a local's component.
+        Every other language is unaffected — its parser records no function as
+        a local's parent, so it keeps the previous behavior.
+        """
+        component_ids: Set[str] = set()
+        function_scope_ids: Set[str] = set()
+        for comp in components:
+            component_ids.add(comp.id)
+            if comp.language in _NESTED_FUNCTIONS_ARE_LOCAL and comp.type in (
+                ComponentType.FUNCTION,
+                ComponentType.METHOD,
+                ComponentType.CONSTRUCTOR,
+            ):
+                function_scope_ids.add(comp.id)
+        self._typescript_function_scope_ids = function_scope_ids
+
+        for comp in components:
+            simple_name = comp.get_simple_name()
+            parent_id = comp.parent_component
+            if parent_id and parent_id in component_ids:
+                component_lookup[f"{parent_id}::{simple_name}"] = comp.id
+            is_local = (
+                comp.language in _NESTED_FUNCTIONS_ARE_LOCAL and parent_id in function_scope_ids
+            )
+            if simple_name not in component_lookup and not is_local:
+                component_lookup[simple_name] = comp.id
+
+    def _add_typescript_this_mappings(
+        self, component_lookup: Dict[str, str], components: List[Component]
+    ) -> None:
+        """Register scoped ``<caller>::this.<method>`` keys through the caller's class.
+
+        TypeScript and JavaScript record ``this.validate()`` as the call name
+        ``this.validate`` (see ``TypeScriptParser.extract_call_name``), so the
+        receiver is part of the name and no tracked variable type can bind it.
+        The receiver is the caller's own object, so the target is the method its
+        class provides: the class's own method first, then the one inherited
+        through ``extends``. A base class that was not indexed (one defined
+        outside the repository) ends the chain.
+
+        Registering one key per caller keeps this precise: a method of an
+        unrelated class can never win, and the key is invisible to every other
+        caller. The caller's class is found by walking the parent links past
+        nested functions, so ``this`` inside an arrow function in a method still
+        resolves. Every index here is keyed by the declaration's own file and
+        name, so the result does not depend on the order the files were indexed
+        in.
+        """
+        callables: List[Component] = []
+        class_ids: Set[str] = set()
+        class_ids_by_name: Dict[str, List[str]] = defaultdict(list)
+        class_ids_by_declaration: Dict[Tuple[Path, str, int], str] = {}
+        class_ids_by_file_and_name: Dict[Tuple[Path, str], str] = {}
+        class_files: Dict[Path, Component] = {}
+        methods_by_class: Dict[str, Dict[str, str]] = defaultdict(dict)
+        for comp in components:
+            if comp.language not in _NESTED_FUNCTIONS_ARE_LOCAL:
                 continue
-            simple_name = nested.get_simple_name()
-            component_lookup[f"{parent_id}::{simple_name}"] = nested.id
+            if comp.type in (ComponentType.FUNCTION, ComponentType.METHOD):
+                callables.append(comp)
+            if comp.type == ComponentType.CLASS:
+                simple_name = comp.get_simple_name()
+                class_ids.add(comp.id)
+                class_ids_by_name[simple_name].append(comp.id)
+                class_ids_by_declaration[(comp.file_path, simple_name, comp.line_number)] = comp.id
+                class_ids_by_file_and_name.setdefault((comp.file_path, simple_name), comp.id)
+                class_files.setdefault(comp.file_path, comp)
+            elif comp.type == ComponentType.METHOD and comp.parent_component:
+                # A class cannot declare the same method name twice except as
+                # overloads, which share a simple name. Those come from the same
+                # file in document order, so the surviving one is stable.
+                methods_by_class[comp.parent_component].setdefault(comp.get_simple_name(), comp.id)
+        if not class_ids:
+            return
+
+        # The base class is on the declaration, not on the component, so read it
+        # from each file's parsed tree. Files are visited in path order so the
+        # map does not depend on the order the files were indexed in.
+        base_by_class_id: Dict[str, str] = {}
+        for file_path in sorted(class_files, key=str):
+            try:
+                root_node = self._get_cached_syntax_tree(class_files[file_path])
+                records = extract_typescript_class_extends(root_node, self._get_node_text_simple)
+            except Exception as e:
+                logger.debug(f"Failed to read TypeScript class extends in {file_path}: {e}")
+                continue
+            for name, line, base_name in records:
+                class_id = class_ids_by_declaration.get((file_path, name, line))
+                if not class_id:
+                    continue
+                base_id = self._typescript_base_class_id(
+                    base_name, file_path, class_ids_by_file_and_name, class_ids_by_name
+                )
+                if base_id and base_id != class_id:
+                    base_by_class_id[class_id] = base_id
+
+        for caller in callables:
+            owner = self._enclosing_typescript_class(caller.id, class_ids)
+            seen: Set[str] = set()
+            while owner and owner not in seen:
+                seen.add(owner)
+                for method_name, method_id in methods_by_class.get(owner, {}).items():
+                    component_lookup.setdefault(f"{caller.id}::this.{method_name}", method_id)
+                owner = base_by_class_id.get(owner)
+
+    @staticmethod
+    def _typescript_base_class_id(
+        base_name: str,
+        from_file: Path,
+        class_ids_by_file_and_name: Dict[Tuple[Path, str], str],
+        class_ids_by_name: Dict[str, List[str]],
+    ) -> Optional[str]:
+        """The class component a simple base-class name refers to, or None.
+
+        A class declared in the same file is preferred. Otherwise a unique class
+        of that name in the repository is taken. Several candidates are an
+        ambiguity, and no candidate means the base is outside the indexed tree;
+        both end the chain rather than guess which class was meant.
+        """
+        local = class_ids_by_file_and_name.get((from_file, base_name))
+        if local:
+            return local
+        candidates = class_ids_by_name.get(base_name, ())
+        return candidates[0] if len(candidates) == 1 else None
+
+    def _enclosing_typescript_class(self, component_id: str, class_ids: Set[str]) -> Optional[str]:
+        """The nearest class enclosing a caller, past any nested functions."""
+        seen: Set[str] = set()
+        parent = self._file_and_parent_by_id.get(component_id, (None, None, None))[1]
+        while parent and parent not in seen:
+            if parent in class_ids:
+                return parent
+            seen.add(parent)
+            parent = self._file_and_parent_by_id.get(parent, (None, None, None))[1]
+        return None
 
     def _resolve_extension_call(self, call_name: str) -> Optional[str]:
         """Resolve a C# instance-style extension-method call by its bare name.
@@ -603,14 +747,38 @@ class FlowAnalyzer(IFlowAnalyzer):
         if scoped_key in component_lookup:
             return component_lookup[scoped_key]
 
+        # A TS/JS function declared in a function is visible to that function
+        # and to every function declared beside it, so check the enclosing
+        # function scopes before the repository-wide name.
+        caller = self._file_and_parent_by_id.get(caller_component)
+        if caller is not None and caller[2] in _NESTED_FUNCTIONS_ARE_LOCAL:
+            for scope_id in self._enclosing_function_scopes(caller_component):
+                nested_key = f"{scope_id}::{call_name}"
+                if nested_key in component_lookup:
+                    return component_lookup[nested_key]
+
         # Fall back to regular resolution
         target = component_lookup.get(call_name)
-        caller = self._file_and_parent_by_id.get(caller_component)
         resolved = self._file_and_parent_by_id.get(target) if target else None
         if caller is None or resolved is None or resolved[0] == caller[0]:
             return target
         # A same-named function in the caller's own file shadows the one elsewhere.
         return self._same_file_function(call_name, caller_component, caller) or target
+
+    def _enclosing_function_scopes(self, caller_component: str) -> List[str]:
+        """The TS/JS functions enclosing a caller, nearest first.
+
+        Stops at a class body, at a component whose parent link does not hold,
+        and on a cycle.
+        """
+        scopes: List[str] = []
+        seen: Set[str] = set()
+        parent = self._file_and_parent_by_id.get(caller_component, (None, None, None))[1]
+        while parent and parent in self._typescript_function_scope_ids and parent not in seen:
+            scopes.append(parent)
+            seen.add(parent)
+            parent = self._file_and_parent_by_id.get(parent, (None, None, None))[1]
+        return scopes
 
     def _same_file_function(
         self, call_name: str, caller_component: str, caller: Tuple[Path, Optional[str], str]
