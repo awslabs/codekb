@@ -2,11 +2,18 @@
 Java-specific parser implementation.
 """
 
-from typing import List, Optional, Any
+from typing import Dict, List, Optional, Any
 from pathlib import Path
 
 from .base_parser import BaseLanguageParser
-from ..core.models import Component, ComponentType, ComponentAttributes, Parameter, Visibility
+from ..core.models import (
+    Component,
+    ComponentType,
+    ComponentAttributes,
+    IdScheme,
+    Parameter,
+    Visibility,
+)
 
 
 class JavaParser(BaseLanguageParser):
@@ -63,6 +70,30 @@ class JavaParser(BaseLanguageParser):
         components: List[Component] = []
         source_lines = source_code.decode("utf-8").split("\n")
 
+        # V2 only. A method declared inside an anonymous class body
+        # (`new Runnable() { void run() {...} }`) or inside an enum constant
+        # body (`OPEN { ... }`) is not a member of the enclosing class or enum.
+        # Indexing it there gives that class methods it does not declare, and —
+        # when the anonymous class declares a name the enclosing class declares
+        # too, such as `toString` — makes `_disambiguate_overloads` treat the two
+        # as overloads and hash BOTH ids. The enclosing method then loses its
+        # plain id, and a call through a field of the enclosing type can bind to
+        # the anonymous one instead.
+        #
+        # So an anonymous class becomes a component of its own, named the way
+        # javac names it (`Orders$1`, numbered in document order among the
+        # anonymous classes of the same owner) and nested under the innermost
+        # indexed type the literal sits in. Its body's declarations hang off it,
+        # keeping the enclosing class untouched while the calls in that body
+        # stay attributable. An enum constant with a body becomes a component
+        # too, so its overrides hang off the constant (`Status.OPEN.terminal`)
+        # instead of overloading the abstract method of the enum.
+        #
+        # Both add components and change ids, so legacy V1 spaces keep the old
+        # indexing for refresh stability; they adopt this on a full V2 reindex.
+        index_anonymous_members = self._scheme == IdScheme.V2_PATH
+        anonymous_counts: Dict[Optional[str], int] = {}
+
         def extract_from_node(node: Any, parent_component: Optional[str] = None) -> None:
             if node.type in ["method_declaration", "constructor_declaration"]:
                 component = self._extract_method_component(
@@ -99,6 +130,38 @@ class JavaParser(BaseLanguageParser):
                 )
                 if component:
                     components.append(component)
+
+            elif index_anonymous_members and node.type == "enum_constant":
+                component = self._extract_enum_constant_component(
+                    node, source_lines, file_path, parent_component
+                )
+                if component:
+                    components.append(component)
+                    for child in node.children:
+                        if child.type == "class_body":
+                            for grandchild in child.children:
+                                extract_from_node(grandchild, component.id)
+                        else:
+                            # Constants are allowed to take arguments, which may
+                            # hold further literals of their own.
+                            extract_from_node(child, parent_component)
+                    return
+
+            elif index_anonymous_members and node.type == "object_creation_expression":
+                component = self._extract_anonymous_class_component(
+                    node, source_lines, file_path, parent_component, anonymous_counts
+                )
+                if component:
+                    components.append(component)
+                    for child in node.children:
+                        if child.type == "class_body":
+                            for grandchild in child.children:
+                                extract_from_node(grandchild, component.id)
+                        else:
+                            # Constructor arguments may hold lambdas or further
+                            # anonymous classes; they do not belong to this one.
+                            extract_from_node(child, parent_component)
+                    return
 
             if node.type not in [
                 "class_declaration",
@@ -255,6 +318,94 @@ class JavaParser(BaseLanguageParser):
 
             return self._create_component(
                 component_id, component_type, node, file_path, "java", attributes, parent_component
+            )
+        except Exception:
+            return None
+
+    def _extract_anonymous_class_component(
+        self,
+        node: Any,
+        source_lines: List[str],
+        file_path: Path,
+        parent_component: Optional[str],
+        anonymous_counts: Dict[Optional[str], int],
+    ) -> Optional[Component]:
+        """Extract the class an anonymous `new T() { ... }` declares.
+
+        V2 only — the caller gates on the id scheme, because the component is
+        new and its id changes. It is a class of its own, so the methods in its
+        body do not land on the enclosing class and a same-named method is not
+        an overload of the class's own. Named the way javac names it: the
+        owner's simple name plus the literal's position among that owner's
+        anonymous classes in the file (`Orders$1`). The count lives in
+        ``anonymous_counts`` for this extraction only, so numbering is stable
+        across runs and file orders. Returns None for a plain `new T()`: a
+        literal without a body declares no type.
+        """
+        try:
+            if not any(child.type == "class_body" for child in node.children):
+                return None
+
+            owner = (parent_component or "").rsplit(".", 1)[-1] or "Anonymous"
+            ordinal = anonymous_counts.get(parent_component, 0) + 1
+            anonymous_counts[parent_component] = ordinal
+            component_id = self.make_id(file_path, f"{owner}${ordinal}", parent_component)
+
+            attributes = ComponentAttributes(
+                signature=self._extract_signature(node, source_lines),
+                visibility=self._extract_visibility(node, source_lines),
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+            return self._create_component(
+                component_id,
+                ComponentType.CLASS,
+                node,
+                file_path,
+                "java",
+                attributes,
+                parent_component,
+            )
+        except Exception:
+            return None
+
+    def _extract_enum_constant_component(
+        self, node: Any, source_lines: List[str], file_path: Path, parent_component: Optional[str]
+    ) -> Optional[Component]:
+        """Extract an enum constant that declares a body (`OPEN { ... }`).
+
+        V2 only — the caller gates on the id scheme. The constant is what the
+        body's overrides belong to (`Status.OPEN.terminal`), so it needs a
+        component of its own; otherwise they are indexed as methods of the enum
+        and become overloads of the abstract method it declares. A constant
+        without a body declares nothing and is left out, as before.
+        """
+        try:
+            if not any(child.type == "class_body" for child in node.children):
+                return None
+            name_node = node.child_by_field_name("name")
+            if name_node is None:
+                return None
+            name = self._get_node_text(name_node, source_lines)
+            if not name:
+                return None
+
+            component_id = self.make_id(file_path, name, parent_component)
+
+            attributes = ComponentAttributes(
+                signature=self._extract_signature(node, source_lines),
+                visibility=self._extract_visibility(node, source_lines),
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+            return self._create_component(
+                component_id,
+                ComponentType.CONSTANT,
+                node,
+                file_path,
+                "java",
+                attributes,
+                parent_component,
             )
         except Exception:
             return None
