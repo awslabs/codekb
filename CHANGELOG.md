@@ -35,6 +35,13 @@ infrastructure together.
 
 ### Fixed
 
+- Python: a function used as a value (a hook in a list or dict, a default
+  argument, a callback passed by keyword) had no incoming edge, so
+  `show_dependencies` reported no dependents for it. These uses are now
+  recorded as reference edges from the holding function, method, or module-level
+  variable to the function they name. An import, a string literal, a comment, a
+  same-named attribute, a local binding, and a name shared by more than one
+  function add no edge, and call resolution is unchanged.
 - C# member and parameter names were taken from the type when the type was a
   simple name (`DateTime CreatedAt` indexed as `DateTime`), which collapsed
   distinct members onto one id and lost source, calls, and descriptions for the

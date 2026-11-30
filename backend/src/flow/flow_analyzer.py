@@ -76,6 +76,58 @@ logger = get_logger(__name__)
 # Languages where an unqualified call inside a class can name another member of it.
 _BARE_CALLS_REACH_MEMBERS = frozenset({"java", "csharp", "cpp", "kotlin", "dart", "c"})
 
+# Python: a name used as a value (a hook in a list, a default argument, a
+# callback passed by keyword) is a reference to the function it reads, not a
+# call to it. The tables below describe which identifier occurrences are NOT
+# value reads, so only a name that is actually read can become an edge.
+#
+# AST fields that bind a name rather than read it: the left side of an
+# assignment, a parameter's or keyword argument's name, a loop target, and the
+# parts of a dotted access (`self.handler`, `module.handler`). Matching on the
+# bare name alone would bind all of those to a same-named function.
+_PY_REFERENCE_BINDING_FIELDS: Dict[str, Tuple[str, ...]] = {
+    "call": ("function",),
+    "assignment": ("left",),
+    "augmented_assignment": ("left",),
+    "named_expression": ("name",),
+    "function_definition": ("name",),
+    "class_definition": ("name",),
+    "default_parameter": ("name",),
+    "typed_default_parameter": ("name",),
+    "keyword_argument": ("name",),
+    "for_statement": ("left",),
+    "for_in_clause": ("left",),
+    "attribute": ("object", "attribute"),
+    "aliased_import": ("name", "alias"),
+}
+
+# Parents whose identifier children are plain parameter names. Their defaults
+# live in `default_parameter`/`typed_default_parameter`, whose *value* is a real
+# value read and is therefore not covered by this set.
+_PY_REFERENCE_BINDING_PARENTS = frozenset({"parameters", "lambda_parameters", "typed_parameter"})
+
+# Subtrees that hold no value read at all: imports (`from x import handler` only
+# makes the name available), declarations, binding patterns, annotation types,
+# `with`/`except` alias targets, and `match` patterns. `as_pattern` wraps a
+# value, but the only identifiers it can carry are the alias target and a type
+# name, neither of which is a reference.
+_PY_REFERENCE_SKIP_SUBTREES = frozenset(
+    {
+        "import_statement",
+        "import_from_statement",
+        "future_import_statement",
+        "global_statement",
+        "nonlocal_statement",
+        "as_pattern",
+        "pattern_list",
+        "tuple_pattern",
+        "type",
+        "case_pattern",
+        "list_splat_pattern",
+        "dictionary_splat_pattern",
+    }
+)
+
 
 class FlowAnalyzer(IFlowAnalyzer):
     """
@@ -111,6 +163,10 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._ids_by_file_and_name: Dict[Tuple[Path, str], List[Tuple[str, Optional[str]]]] = (
             defaultdict(list)
         )
+        # Python module-level functions by simple name. A bare name used as a
+        # value can only be resolved across files when exactly one function
+        # carries that name.
+        self._reference_targets_by_name: Dict[str, List[str]] = defaultdict(list)
         self._depth_cache: Optional[Dict[str, Any]] = None  # Cache for call graph depths
 
     def build_call_graph(
@@ -127,7 +183,10 @@ class FlowAnalyzer(IFlowAnalyzer):
                 ``_process_file_components`` / ``_get_cached_syntax_tree``.
 
         Returns:
-            Dictionary mapping component names to their called components (for backward compatibility)
+            Dictionary mapping component names to their called components (for
+            backward compatibility). Python value references share the same
+            outgoing-edge lists: an edge means the component uses the target,
+            whether by calling it or by reading it as a value.
         """
         with ErrorContext(logger, "build call graph"):
             # Filter components to only include functions and methods
@@ -179,7 +238,17 @@ class FlowAnalyzer(IFlowAnalyzer):
                         file_components, component_lookup, components
                     )
 
-            # Build reverse call graph
+            # Third pass: Python value references. A function used without being
+            # called — the hook in a list, the default argument, the callback
+            # passed by keyword — has no call edge, so `show_dependencies` would
+            # report no dependent. Record the use, after call extraction so the
+            # two never compete for the same edge.
+            self._process_python_references(
+                components, component_lookup, {comp.id for comp in callable_components}
+            )
+
+            # Build reverse call graph. Reference edges are already in the
+            # outgoing lists, so a reference counts as a dependent too.
             for comp_id, calls_with_lines in self._call_graph.items():
                 for called_component, _ in calls_with_lines:
                     if called_component not in self._reverse_call_graph:
@@ -195,7 +264,7 @@ class FlowAnalyzer(IFlowAnalyzer):
             self._file_cache.clear()
 
             total_calls = sum(len(calls) for calls in self._call_graph.values())
-            logger.info(f"Call graph built: {total_calls} total calls between components")
+            logger.info(f"Call graph built: {total_calls} total edges between components")
 
             # Return backward-compatible format (without line numbers)
             return {
@@ -474,6 +543,18 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._add_instance_attribute_mappings(component_lookup, components, methods_by_class_suffix)
         self._build_scoped_lookup(component_lookup, components)
 
+        # A bare Python name used as a value reads a module-level function. Only
+        # those can be reached by a bare name: a method needs `self`/`Class`, so
+        # it is deliberately absent from this index.
+        self._reference_targets_by_name = defaultdict(list)
+        for comp in components:
+            if (
+                comp.language == "python"
+                and comp.type == ComponentType.FUNCTION
+                and comp.parent_component is None
+            ):
+                self._reference_targets_by_name[comp.get_simple_name()].append(comp.id)
+
         return component_lookup
 
     def _process_file_components(
@@ -569,6 +650,256 @@ class FlowAnalyzer(IFlowAnalyzer):
                         unique_calls.append((call, line))
 
                 self._call_graph[component.id] = unique_calls
+
+    def _process_python_references(
+        self,
+        components: List[Component],
+        component_lookup: Dict[str, str],
+        callable_ids: Set[str],
+    ) -> None:
+        """Record Python value references as edges from the component that holds the use.
+
+        The edge stores a reference, not a call: the holder names the function
+        without calling it. It shares the call graph's outgoing-edge list because
+        that list is the only edge store persisted with the knowledge base and
+        replayed when a space is loaded — a separate in-memory store would lose
+        every reference on reload, which is exactly when `show_dependencies` is
+        asked. Call extraction is untouched.
+
+        Holders are functions and methods, plus module-level variables and
+        constants (a list or dict of hooks). A variable inside a function is not a
+        holder: the enclosing function already owns that use, so a second edge
+        from the local name would only duplicate it.
+        """
+        holders_by_file: Dict[Path, List[Component]] = defaultdict(list)
+        for comp in components:
+            if comp.language != "python":
+                continue
+            if comp.type in (ComponentType.FUNCTION, ComponentType.METHOD):
+                holders_by_file[comp.file_path].append(comp)
+            elif comp.parent_component is None and comp.type in (
+                ComponentType.VARIABLE,
+                ComponentType.CONSTANT,
+            ):
+                holders_by_file[comp.file_path].append(comp)
+
+        for file_holders in holders_by_file.values():
+            for holder in file_holders:
+                try:
+                    syntax_tree = self._get_cached_syntax_tree(holder)
+                except Exception as e:
+                    logger.debug(f"Failed to parse {holder.file_path} for references: {e}")
+                    continue
+
+                references = self._extract_references_from_ast(
+                    syntax_tree,
+                    holder.line_number - 1,
+                    holder.end_line_number - 1,
+                    holder,
+                    component_lookup,
+                    callable_ids,
+                )
+                if not references:
+                    continue
+
+                edges = self._call_graph.setdefault(holder.id, [])
+                seen = set(edges)
+                for target_id, line in references:
+                    if (target_id, line) not in seen:
+                        seen.add((target_id, line))
+                        edges.append((target_id, line))
+
+    def _extract_references_from_ast(
+        self,
+        root_node: Any,
+        start_line: int,
+        end_line: int,
+        holder: Component,
+        component_lookup: Dict[str, str],
+        callable_ids: Set[str],
+    ) -> List[Tuple[str, int]]:
+        """Collect the functions whose names `holder` reads as values, with line numbers."""
+        references: List[Tuple[str, int]] = []
+        # A local binding shadows the module-level function of the same name for
+        # the whole holder: `hook` as a comprehension target must not make a
+        # `hook(order)`-style body read name a function called `hook`.
+        local_names = self._collect_python_local_bindings(root_node, start_line, end_line)
+        holder_name = holder.get_simple_name()
+
+        def visit(node: Any, parent_type: Optional[str], field_name: Optional[str]) -> None:
+            node_start_line = node.start_point[0]
+            if node.end_point[0] < start_line or node_start_line > end_line:
+                return
+
+            # A nested `def` is a component of its own: it records its own
+            # references, so this holder must not claim them too. An anonymous
+            # lambda has no component, so its body stays with this holder.
+            if node.type == "function_definition" and node_start_line > start_line:
+                return
+            if node.type in _PY_REFERENCE_SKIP_SUBTREES:
+                return
+            if node.type == "identifier":
+                if field_name in _PY_REFERENCE_BINDING_FIELDS.get(parent_type or "", ()):
+                    return
+                if parent_type in _PY_REFERENCE_BINDING_PARENTS:
+                    return
+                self._record_python_reference(
+                    node,
+                    holder,
+                    holder_name,
+                    local_names,
+                    references,
+                    component_lookup,
+                    callable_ids,
+                )
+                return
+
+            for index, child in enumerate(node.children):
+                visit(child, node.type, node.field_name_for_child(index))
+
+        visit(root_node, None, None)
+        return references
+
+    def _collect_python_local_bindings(
+        self, root_node: Any, start_line: int, end_line: int
+    ) -> Set[str]:
+        """Names the holder itself binds, and which therefore shadow module names.
+
+        A function/class definition's name is excluded: it binds a component of
+        its own, and a read of that name is a real reference resolved through the
+        scoped lookup. `global`/`nonlocal` declarations and imports are excluded
+        too: they deliberately make the module name reachable.
+        """
+        names: Set[str] = set()
+
+        def add_target(node: Any) -> None:
+            """Add the names bound by one assignment, loop, or parameter target."""
+            if node.type == "identifier":
+                names.add(self._get_node_text_simple(node))
+            elif node.type in (
+                "pattern_list",
+                "tuple_pattern",
+                "list_pattern",
+                "as_pattern_target",
+                "list_splat_pattern",
+                "dictionary_splat_pattern",
+            ):
+                for child in node.children:
+                    add_target(child)
+            # `self.attr` and `items[0]` targets bind no local name.
+
+        def add_parameters(container: Any) -> None:
+            """Add every parameter name, including typed and splat parameters."""
+            for child in container.children:
+                if child.type == "identifier":
+                    names.add(self._get_node_text_simple(child))
+                elif child.type in (
+                    "typed_parameter",
+                    "default_parameter",
+                    "typed_default_parameter",
+                ):
+                    name_node = child.child_by_field_name("name")
+                    if name_node is None and child.children:
+                        name_node = child.children[0]
+                    if name_node is not None:
+                        add_target(name_node)
+                elif child.type in ("list_splat_pattern", "dictionary_splat_pattern"):
+                    add_target(child)
+
+        def visit(node: Any) -> None:
+            node_start_line = node.start_point[0]
+            if node.end_point[0] < start_line or node_start_line > end_line:
+                return
+            if node.type == "function_definition" and node_start_line > start_line:
+                return
+            if node.type in ("global_statement", "nonlocal_statement"):
+                return
+
+            node_type = node.type
+            if node_type in ("parameters", "lambda_parameters"):
+                add_parameters(node)
+                return
+            if node_type in ("assignment", "augmented_assignment"):
+                left = node.child_by_field_name("left")
+                if left is not None:
+                    add_target(left)
+            elif node_type == "named_expression":
+                name_node = node.child_by_field_name("name")
+                if name_node is not None:
+                    add_target(name_node)
+            elif node_type in ("for_statement", "for_in_clause"):
+                left = node.child_by_field_name("left")
+                if left is not None:
+                    add_target(left)
+            elif node_type == "as_pattern":
+                alias = node.child_by_field_name("alias")
+                if alias is not None:
+                    add_target(alias)
+            elif node_type == "case_pattern":
+                # A `match` pattern's identifiers are captures, except for a
+                # class name; treat them all conservatively as bindings.
+                stack = list(node.children)
+                while stack:
+                    child = stack.pop()
+                    if child.type == "identifier":
+                        names.add(self._get_node_text_simple(child))
+                    else:
+                        stack.extend(child.children)
+                return
+
+            for child in node.children:
+                visit(child)
+
+        visit(root_node)
+        return names
+
+    def _record_python_reference(
+        self,
+        node: Any,
+        holder: Component,
+        holder_name: str,
+        local_names: Set[str],
+        references: List[Tuple[str, int]],
+        component_lookup: Dict[str, str],
+        callable_ids: Set[str],
+    ) -> None:
+        """Record one value read of a name, when it names a function."""
+        name = self._get_node_text_simple(node)
+        # A function's own name is its declaration, and a recursive read of it is
+        # this component's business, not a dependent's.
+        if not name or name == holder_name or name in local_names:
+            return
+
+        target_id = self._resolve_python_reference(name, holder.id, component_lookup, callable_ids)
+        if target_id and target_id != holder.id:
+            references.append((target_id, node.start_point[0] + 1))
+
+    def _resolve_python_reference(
+        self, name: str, holder_id: str, component_lookup: Dict[str, str], callable_ids: Set[str]
+    ) -> Optional[str]:
+        """The function a bare Python name used as a value reads, or None.
+
+        Resolution follows Python's own scoping: a nested def in the holder's
+        scope first, then a module-level def in the holder's file (which shadows
+        an import of the same name). Across files a bare name can only be
+        resolved when exactly one analysed function carries it — two functions
+        sharing the name cannot be told apart from the use alone, and a guess
+        would bind the wrong one.
+        """
+        scoped = component_lookup.get(f"{holder_id}::{name}")
+        if scoped in callable_ids:
+            return scoped
+
+        holder = self._file_and_parent_by_id.get(holder_id)
+        if holder is not None:
+            same_file = self._same_file_function(name, holder_id, holder)
+            if same_file:
+                return same_file
+
+        candidates = self._reference_targets_by_name.get(name, ())
+        if len(candidates) == 1:
+            return candidates[0]
+        return None
 
     def _build_scoped_lookup(
         self, component_lookup: Dict[str, str], components: List[Component]
