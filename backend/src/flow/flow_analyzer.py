@@ -46,6 +46,10 @@ from .rust_flow_support import (
     extract_rust_parameter_types,
     extract_rust_assignment_type,
     get_rust_parameter_names,
+    rust_macro_token_tree,
+    reparse_rust_macro_token_tree,
+    rust_macro_token_scan,
+    MACRO_REPARSE_MAX_DEPTH,
 )
 from .php_flow_support import (
     extract_php_parameter_types,
@@ -996,6 +1000,24 @@ class FlowAnalyzer(IFlowAnalyzer):
                     all_components,
                 )
 
+            # Rust: a macro's arguments are an uninterpreted token_tree, so a
+            # call inside `tri!(self.validate())` is not a call_expression.
+            if (
+                language == "rust"
+                and node.type == "macro_invocation"
+                and in_range
+                and not inside_nested_function
+            ):
+                self._extract_calls_from_rust_macro(
+                    node,
+                    calls_with_lines,
+                    local_var_types,
+                    component_lookup,
+                    component_id,
+                    language_parser,
+                    all_components,
+                )
+
             # Process lambda expressions (Python)
             if (
                 language == "python"
@@ -1026,9 +1048,15 @@ class FlowAnalyzer(IFlowAnalyzer):
         language: str,
         language_parser: Any,
         all_components: List[Component],
+        line_offset: int = 0,
     ) -> None:
-        """Process a single call node and extract call information."""
-        call_line = node.start_point[0] + 1
+        """Process a single call node and extract call information.
+
+        ``line_offset`` is added to the node's row before converting to a
+        1-based line. It is non-zero only for a node from a macro token tree
+        re-parse, whose rows are relative to that token tree's first line.
+        """
+        call_line = node.start_point[0] + 1 + line_offset
         # For new_expression, children[0] is "new" keyword, children[1] is the class name
         if node.type == "new_expression" and len(node.children) >= 2:
             function_node = node.children[1]
@@ -1080,6 +1108,125 @@ class FlowAnalyzer(IFlowAnalyzer):
             self._extract_calls_from_hook(
                 node, calls_with_lines, component_lookup, component_id, language_parser
             )
+
+    def _extract_calls_from_rust_macro(
+        self,
+        macro_node: Any,
+        calls_with_lines: List[Tuple[str, int]],
+        local_var_types: Dict[str, str],
+        component_lookup: Dict[str, str],
+        component_id: str,
+        language_parser: Any,
+        all_components: List[Component],
+    ) -> None:
+        """Extract calls from the arguments of one Rust macro invocation."""
+        token_tree = rust_macro_token_tree(macro_node)
+        if token_tree is None:
+            return
+        self._collect_rust_macro_calls(
+            token_tree,
+            token_tree.start_point[0],
+            0,
+            calls_with_lines,
+            local_var_types,
+            component_lookup,
+            component_id,
+            language_parser,
+            all_components,
+        )
+
+    def _collect_rust_macro_calls(
+        self,
+        token_tree: Any,
+        base_line: int,
+        depth: int,
+        calls_with_lines: List[Tuple[str, int]],
+        local_var_types: Dict[str, str],
+        component_lookup: Dict[str, str],
+        component_id: str,
+        language_parser: Any,
+        all_components: List[Component],
+    ) -> None:
+        """Extract calls from a Rust token tree.
+
+        ``base_line`` is the 0-based line of the token tree's first line in the
+        file. The token text is re-parsed inside a function body; when that
+        parse fails (a token stream that is not an expression), a token scan
+        of the same text is used instead.
+        """
+        block = None
+        if depth < MACRO_REPARSE_MAX_DEPTH:
+            block = reparse_rust_macro_token_tree(
+                self._tree_sitter_wrapper.parsers.get("rust"), token_tree
+            )
+
+        if block is None:
+            for call_name, line_offset in rust_macro_token_scan(
+                token_tree, self._get_node_text_simple
+            ):
+                self._append_rust_macro_call(
+                    call_name,
+                    base_line + line_offset + 1,
+                    calls_with_lines,
+                    local_var_types,
+                    component_lookup,
+                    component_id,
+                )
+            return
+
+        call_node_types = language_parser.get_call_node_types()
+        function_node_types = language_parser.get_function_node_types()
+
+        def visit_reparsed(node: Any, inside_nested_function: bool = False) -> None:
+            in_nested_function = inside_nested_function or node.type in function_node_types
+            if not in_nested_function and node.type in call_node_types:
+                self._process_call_node(
+                    node,
+                    calls_with_lines,
+                    local_var_types,
+                    component_lookup,
+                    component_id,
+                    "rust",
+                    language_parser,
+                    all_components,
+                    line_offset=base_line,
+                )
+            elif not in_nested_function and node.type == "macro_invocation":
+                # A macro nested in another macro's arguments: its own token
+                # tree is re-parsed (or scanned) the same way.
+                nested = rust_macro_token_tree(node)
+                if nested is not None:
+                    self._collect_rust_macro_calls(
+                        nested,
+                        base_line + nested.start_point[0],
+                        depth + 1,
+                        calls_with_lines,
+                        local_var_types,
+                        component_lookup,
+                        component_id,
+                        language_parser,
+                        all_components,
+                    )
+            for child in node.children:
+                visit_reparsed(child, in_nested_function)
+
+        visit_reparsed(block)
+
+    def _append_rust_macro_call(
+        self,
+        call_name: str,
+        call_line: int,
+        calls_with_lines: List[Tuple[str, int]],
+        local_var_types: Dict[str, str],
+        component_lookup: Dict[str, str],
+        component_id: str,
+    ) -> None:
+        """Resolve a call found by the macro token scan and record its edge."""
+        target_id = self._resolve_call_with_types(call_name, local_var_types, component_lookup)
+        if not target_id:
+            target_id = self._resolve_call_with_scope(call_name, component_id, component_lookup)
+        if target_id and target_id != component_id:
+            calls_with_lines.append((target_id, call_line))
 
     def _extract_calls_from_hook(
         self,

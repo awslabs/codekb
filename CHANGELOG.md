@@ -53,6 +53,9 @@ infrastructure together.
   calls such as `Order.empty()` still resolve. V2 spaces only.
 - Summarization retry and batch-packing edge cases, including identical
   oversized prompts being re-sent.
+- Rust calls inside macro arguments (`tri!(self.validate())`,
+  `debug_assert!(self.ready())`) were missing from the call graph; the macro
+  token tree is now re-parsed as an expression, with a token scan as fallback.
 
 ## [1.1.0] - 2026-11-27
 
