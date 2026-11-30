@@ -69,6 +69,7 @@ from .dart_flow_support import (
     extract_dart_field_types,
 )
 from .typescript_flow_support import extract_typescript_field_types
+from .python_inheritance_support import python_class_bases
 
 
 logger = get_logger(__name__)
@@ -95,6 +96,10 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._component_repository = component_repository
         self._call_graph: Dict[str, List[Tuple[str, int]]] = {}
         self._reverse_call_graph: Dict[str, List[str]] = {}
+        # Python class inheritance, kept apart from the call graph on purpose:
+        # a subclass is not a caller. See `python_inheritance_support`.
+        self._inheritance_graph: Dict[str, List[str]] = {}
+        self._reverse_inheritance_graph: Dict[str, List[str]] = {}
         self._call_graph_built = False
         self._tree_sitter_wrapper = TreeSitterWrapper()
         self._file_cache: Dict[str, Any] = {}  # Cache parsed AST trees
@@ -142,6 +147,8 @@ class FlowAnalyzer(IFlowAnalyzer):
 
             self._call_graph.clear()
             self._reverse_call_graph.clear()
+            self._inheritance_graph.clear()
+            self._reverse_inheritance_graph.clear()
             self._dart_inferred_named_param_types.clear()
             self._file_cache.clear()
             self._inferred_param_types.clear()
@@ -178,6 +185,14 @@ class FlowAnalyzer(IFlowAnalyzer):
                     self._reprocess_with_inferred_types(
                         file_components, component_lookup, components
                     )
+
+            # Inheritance is a class-level relationship, not a call, so it never
+            # enters `_call_graph`. Build it from the same parsed trees while they
+            # are still cached; `analyze_dependencies` merges it separately.
+            self._inheritance_graph = python_class_bases(components, self._tree_for_python_file)
+            for subclass_id, base_ids in self._inheritance_graph.items():
+                for base_id in base_ids:
+                    self._reverse_inheritance_graph.setdefault(base_id, []).append(subclass_id)
 
             # Build reverse call graph
             for comp_id, calls_with_lines in self._call_graph.items():
@@ -254,10 +269,11 @@ class FlowAnalyzer(IFlowAnalyzer):
                 self.build_call_graph(components)
 
             if component not in self._call_graph:
-                # Component exists in catalog but not in the call graph
-                # (e.g. classes, variables — only functions/methods have call graph entries).
-                # Return an empty analysis instead of raising.
-                return DependencyAnalysis(component=component)
+                # The call graph holds functions and methods only. A class still
+                # has dependency relationships — the classes it inherits from and
+                # the classes that inherit from it — so report those; every other
+                # non-callable component keeps returning an empty analysis.
+                return self._analyze_inheritance(component)
 
             # Get direct dependencies. A component may call the same callee
             # multiple times at different lines; dependency analysis should
@@ -295,6 +311,73 @@ class FlowAnalyzer(IFlowAnalyzer):
                 f"Dependency analysis for {component}: {len(direct_deps)} direct, {len(transitive_deps)} transitive"
             )
             return analysis
+
+    def _analyze_inheritance(self, component: str) -> DependencyAnalysis:
+        """Dependency analysis for a component the call graph does not contain.
+
+        A Python class inherits from its bases; changing a base changes every
+        subclass, so a subclass is a dependent of its base even though nothing
+        calls anything. The edges come from the separate inheritance structure
+        built alongside the call graph, leaving `_call_graph` and its consumers
+        (call depths, traces, the persisted 2-tuple pairs) untouched.
+
+        A component with no repository inheritance relationship returns the same
+        empty analysis it always has — classes with only external bases, and
+        variables, constants and namespaces.
+
+        Inheritance cycles are not reported in `circular_dependencies`: Python
+        rejects an inheriting cycle when the classes are created, so one cannot
+        occur here. A subclass whose base calls back into it is the ordinary
+        template-method pattern, not a circular dependency.
+        """
+        bases = self._unique_preserve_order(self._inheritance_graph.get(component, []))
+        dependents = sorted(set(self._reverse_inheritance_graph.get(component, [])))
+        if not bases and not dependents:
+            return DependencyAnalysis(component=component)
+
+        return DependencyAnalysis(
+            component=component,
+            direct_dependencies=bases,
+            transitive_dependencies=self._transitive_inheritance_bases(component, bases),
+            dependency_depth=self._inheritance_depth(component),
+            coupling_strength=self._assess_coupling_strength(component, bases, dependents),
+            dependents=dependents,
+        )
+
+    def _transitive_inheritance_bases(self, component: str, direct_bases: List[str]) -> List[str]:
+        """Every base reachable through inheritance, excluding the direct ones."""
+        transitive: List[str] = []
+        visited: Set[str] = {component}
+
+        def visit(base_id: str) -> None:
+            if base_id in visited:
+                return
+            visited.add(base_id)
+            for next_base in self._inheritance_graph.get(base_id, []):
+                if next_base != component:
+                    transitive.append(next_base)
+                    visit(next_base)
+
+        for base_id in direct_bases:
+            visit(base_id)
+        return self._unique_preserve_order(
+            value for value in transitive if value not in direct_bases
+        )
+
+    def _inheritance_depth(self, component: str) -> int:
+        """Longest chain of inherited classes below a component."""
+        visited: Set[str] = set()
+
+        def depth(node: str) -> int:
+            if node in visited:
+                return 0
+            visited.add(node)
+            longest = 0
+            for base_id in self._inheritance_graph.get(node, []):
+                longest = max(longest, depth(base_id) + 1)
+            return longest
+
+        return depth(component)
 
     @staticmethod
     def _unique_preserve_order(values) -> List[str]:
@@ -728,6 +811,25 @@ class FlowAnalyzer(IFlowAnalyzer):
                     )
                 except Exception as e:
                     logger.debug(f"Failed to parse __init__ method {comp.id}: {e}")
+
+    def _tree_for_python_file(self, file_path: Path) -> Any:
+        """Return a Python file's parsed tree, sharing the per-run AST cache.
+
+        Used by inheritance resolution, which looks at files through their class
+        components rather than through callable components. A file that cannot be
+        parsed yields ``None`` so one unreadable file loses only its own edges.
+        """
+        cache_key = tree_cache_key(file_path, "python")
+        syntax_tree = self._file_cache.get(cache_key)
+        if syntax_tree is not None:
+            return syntax_tree
+        try:
+            syntax_tree = self._tree_sitter_wrapper.parse_file(file_path, "python").syntax_tree
+        except Exception as e:
+            logger.debug(f"Failed to parse {file_path} for inheritance: {e}")
+            return None
+        self._file_cache[cache_key] = syntax_tree
+        return syntax_tree
 
     def _get_cached_syntax_tree(self, component: Component) -> Any:
         """Return the parsed tree for a component's file, populating the cache.
