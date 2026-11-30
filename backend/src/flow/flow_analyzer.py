@@ -76,6 +76,37 @@ logger = get_logger(__name__)
 # Languages where an unqualified call inside a class can name another member of it.
 _BARE_CALLS_REACH_MEMBERS = frozenset({"java", "csharp", "cpp", "kotlin", "dart", "c"})
 
+# Annotations that name no class at all; anything else in a Python `->` position
+# is only trusted when it is a plain (possibly dotted) name.
+_PYTHON_NON_CLASS_RETURN_ANNOTATIONS = frozenset({"None", "True", "False"})
+
+
+def _python_annotated_class(signature: Optional[str]) -> Optional[str]:
+    """The class a Python signature's ``->`` annotation names outright, else None.
+
+    Only a plain, possibly dotted name counts. A union, a subscription
+    (``Optional[Repo]``), a forward reference (``"Repo"``) or a callable type
+    cannot be reduced to one class without a type checker, and guessing one
+    would bind a method call on the returned value to the wrong class. An
+    unannotated signature, or one annotated ``-> None``, names no class.
+
+    The signature is read from the recorded text rather than the caller's AST so
+    the answer does not depend on the order in which files are processed.
+    """
+    if not signature:
+        return None
+    _, separator, annotation = signature.rpartition(" -> ")
+    if not separator:
+        return None
+    annotation = annotation.strip()
+    parts = annotation.split(".")
+    if not annotation or not all(part.isidentifier() for part in parts):
+        return None
+    class_name = parts[-1]
+    if class_name in _PYTHON_NON_CLASS_RETURN_ANNOTATIONS:
+        return None
+    return class_name
+
 
 class FlowAnalyzer(IFlowAnalyzer):
     """
@@ -111,6 +142,16 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._ids_by_file_and_name: Dict[Tuple[Path, str], List[Tuple[str, Optional[str]]]] = (
             defaultdict(list)
         )
+        # Python only: the callables and the class their annotated return type
+        # names, so a call on the value another call returns resolves even when
+        # the two live in different files. Filled by _build_component_lookup.
+        self._python_callable_ids: Set[str] = set()
+        self._python_return_types: Dict[str, str] = {}
+        self._python_functions_by_name: Dict[str, List[str]] = defaultdict(list)
+        self._python_class_paths: Dict[str, List[str]] = defaultdict(list)
+        # Per-module import alias -> imported name, resolved against the indexed
+        # files; a module is parsed once per build.
+        self._python_import_alias_cache: Dict[Path, Dict[str, Optional[str]]] = {}
         self._depth_cache: Optional[Dict[str, Any]] = None  # Cache for call graph depths
 
     def build_call_graph(
@@ -394,6 +435,11 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._typed_method_lookup = {}
         self._file_and_parent_by_id = {}
         self._ids_by_file_and_name = defaultdict(list)
+        self._python_callable_ids = set()
+        self._python_return_types = {}
+        self._python_functions_by_name = defaultdict(list)
+        self._python_class_paths = defaultdict(list)
+        self._python_import_alias_cache = {}
         # C# extension methods indexed by their bare name. An instance-style call
         # `receiver.Method()` binds to one of these by name alone, since the
         # method lives on an unrelated static class, not the receiver's type.
@@ -417,6 +463,25 @@ class FlowAnalyzer(IFlowAnalyzer):
                 # bare-name lookup's own policy.
                 if comp.attributes.is_extension:
                     self._extension_methods_by_name.setdefault(simple_name, comp.id)
+
+            # Python: remember what each callable returns as written, and which
+            # module-level function each bare name reaches. Only a module-level
+            # function is visible as a bare name from another module, so the
+            # name index holds exactly those.
+            if comp.language == "python":
+                if comp.type in (ComponentType.FUNCTION, ComponentType.METHOD):
+                    self._python_callable_ids.add(comp.id)
+                    if comp.type == ComponentType.FUNCTION and comp.parent_component is None:
+                        self._python_functions_by_name[simple_name].append(comp.id)
+                    annotated_class = _python_annotated_class(comp.attributes.signature)
+                    if annotated_class:
+                        self._python_return_types[comp.id] = annotated_class
+                elif comp.type == ComponentType.CLASS:
+                    # An import alias is only mapped when the module it names is
+                    # indexed and declares that class; these paths answer that.
+                    self._python_class_paths[simple_name].append(
+                        str(comp.file_path).replace("\\", "/")
+                    )
 
             # Preserve the existing first-component-wins behavior for an
             # ambiguous unqualified simple name.
@@ -962,9 +1027,20 @@ class FlowAnalyzer(IFlowAnalyzer):
             logger.warning(f"No language parser available for {language}")
             return calls_with_lines
 
+        # Python: the module's import aliases, so a construction through an
+        # alias (`repo = R()`) is typed as the class it names.
+        import_aliases: Dict[str, Optional[str]] = {}
+        if language == "python":
+            import_aliases = self._python_import_aliases(root_node, component_id)
+
         # Extract local variable types for type-based resolution
         local_var_types = self._extract_local_variable_types(
-            root_node, start_line, end_line, language, component_id
+            root_node,
+            start_line,
+            end_line,
+            language,
+            component_id,
+            import_aliases=import_aliases,
         )
 
         call_node_types = language_parser.get_call_node_types()
@@ -994,6 +1070,7 @@ class FlowAnalyzer(IFlowAnalyzer):
                     language,
                     language_parser,
                     all_components,
+                    import_aliases=import_aliases,
                 )
 
             # Process lambda expressions (Python)
@@ -1026,6 +1103,7 @@ class FlowAnalyzer(IFlowAnalyzer):
         language: str,
         language_parser: Any,
         all_components: List[Component],
+        import_aliases: Optional[Dict[str, Optional[str]]] = None,
     ) -> None:
         """Process a single call node and extract call information."""
         call_line = node.start_point[0] + 1
@@ -1047,7 +1125,15 @@ class FlowAnalyzer(IFlowAnalyzer):
             return
 
         # Resolve call target
-        target_id = self._resolve_call_with_types(call_name, local_var_types, component_lookup)
+        target_id = self._resolve_call_with_types(
+            call_name,
+            local_var_types,
+            component_lookup,
+            language=language,
+            caller_component_id=component_id,
+            function_node=function_node,
+            import_aliases=import_aliases,
+        )
         if not target_id:
             target_id = self._resolve_call_with_scope(call_name, component_id, component_lookup)
         # Last resort for C#: an extension method called in instance form resolves
@@ -1291,7 +1377,13 @@ class FlowAnalyzer(IFlowAnalyzer):
             return CouplingStrength.HIGH
 
     def _extract_local_variable_types(
-        self, root_node: Any, start_line: int, end_line: int, language: str, component_id: str
+        self,
+        root_node: Any,
+        start_line: int,
+        end_line: int,
+        language: str,
+        component_id: str,
+        import_aliases: Optional[Dict[str, Optional[str]]] = None,
     ) -> Dict[str, str]:
         """Extract variable->type mappings from assignments and parameters in function scope."""
         var_types = {}
@@ -1377,7 +1469,11 @@ class FlowAnalyzer(IFlowAnalyzer):
 
             # Python: assignment node
             if in_range and language == "python" and node.type == "assignment":
-                var_name, type_name = self._extract_python_assignment_type(node)
+                var_name, type_name = self._extract_python_assignment_type(
+                    node,
+                    caller_component_id=component_id,
+                    import_aliases=import_aliases,
+                )
                 if var_name and type_name:
                     var_types[var_name] = type_name
 
@@ -1478,7 +1574,12 @@ class FlowAnalyzer(IFlowAnalyzer):
         visit_node(root_node)
         return var_types
 
-    def _extract_python_assignment_type(self, node: Any) -> Tuple[Optional[str], Optional[str]]:
+    def _extract_python_assignment_type(
+        self,
+        node: Any,
+        caller_component_id: Optional[str] = None,
+        import_aliases: Optional[Dict[str, Optional[str]]] = None,
+    ) -> Tuple[Optional[str], Optional[str]]:
         """Extract (var_name, type_name) from Python assignment."""
         if len(node.children) < 3:
             return None, None
@@ -1489,18 +1590,14 @@ class FlowAnalyzer(IFlowAnalyzer):
         # Get variable name
         var_name = self._get_node_text_simple(left_node)
 
-        # Pattern 1: api = EcommerceAPI()
+        # Pattern 1: repo = Repo(), repo = make_repo(), repo = R()
         if right_node.type == "call" and right_node.children:
-            constructor_node = right_node.children[0]
-            # Handle simple identifier or attribute (e.g., module.Class)
-            if constructor_node.type == "identifier":
-                type_name = self._get_node_text_simple(constructor_node)
+            callee_name = self._python_dotted_name(right_node.children[0])
+            if callee_name:
+                type_name = self._python_returned_type(
+                    callee_name, caller_component_id, import_aliases
+                )
                 return var_name, type_name
-            elif constructor_node.type == "attribute":
-                # For module.Class(), extract just the Class name
-                if len(constructor_node.children) >= 3:
-                    type_name = self._get_node_text_simple(constructor_node.children[2])
-                    return var_name, type_name
 
         # Pattern 2: api: EcommerceAPI = ...
         if left_node.type == "typed_parameter":
@@ -1514,6 +1611,213 @@ class FlowAnalyzer(IFlowAnalyzer):
                             return var_name, type_name
 
         return var_name, None
+
+    def _python_dotted_name(self, node: Any) -> Optional[str]:
+        """The dotted name a Python expression spells, or None if it spells more.
+
+        Undoes the grammar's left nesting (`a.b.c` is an ``attribute`` whose own
+        object is an ``attribute``) so a receiver can be compared with a name
+        without relying on the source layout. A call, subscript or operator is
+        not a name and yields None.
+        """
+        if node is None:
+            return None
+        if node.type == "identifier":
+            return self._get_node_text_simple(node)
+        if node.type == "dotted_name":
+            parts = [
+                self._get_node_text_simple(child)
+                for child in node.children
+                if child.type == "identifier"
+            ]
+            return ".".join(parts) if parts else None
+        if node.type == "attribute" and len(node.children) >= 3:
+            owner = self._python_dotted_name(node.children[0])
+            member = self._get_node_text_simple(node.children[2])
+            if owner and member:
+                return f"{owner}.{member}"
+        return None
+
+    def _python_callable_for(
+        self, callee_name: str, caller_component_id: Optional[str]
+    ) -> Tuple[Optional[str], bool]:
+        """The one Python callable a call to `callee_name` reaches.
+
+        A same-module definition (or the nested one in scope) wins, as a bare
+        name does in Python itself. Anywhere else the name must resolve to a
+        single module-level function: two same-named factories in different
+        modules are not interchangeable, and picking the first one would type
+        the value as the wrong class.
+
+        Returns ``(component_id, is_callable)``. The second value is True
+        whenever the name is known to denote a Python function or method, even
+        when it is too ambiguous to choose one; the caller must then not read
+        the same name as a class.
+        """
+        if not callee_name or not caller_component_id:
+            return None, False
+        location = self._file_and_parent_by_id.get(caller_component_id)
+        if location is None:
+            return None, False
+        file_path, parent, _ = location
+
+        # `self.m()`/`cls.m()` names a method, never a class: with no match it
+        # is inherited or defined elsewhere, not a construction.
+        if callee_name.startswith(("self.", "cls.")):
+            member = callee_name.split(".", 1)[1]
+            if not parent or "." in member:
+                return None, True
+            matches = [
+                candidate
+                for candidate, candidate_parent in self._ids_by_file_and_name.get(
+                    (file_path, member), ()
+                )
+                if candidate_parent == parent and candidate in self._python_callable_ids
+            ]
+            return (matches[0], True) if len(matches) == 1 else (None, True)
+
+        # A module-qualified callee needs the module to be bound, which is not
+        # tracked; only the bare name (or `self.`) is resolved.
+        if "." in callee_name:
+            return None, False
+
+        in_module = [
+            candidate
+            for candidate, candidate_parent in self._ids_by_file_and_name.get(
+                (file_path, callee_name), ()
+            )
+            if (candidate_parent is None or candidate_parent == caller_component_id)
+            and candidate in self._python_callable_ids
+        ]
+        if len(in_module) > 1:
+            return None, True
+        if in_module:
+            return in_module[0], True
+
+        candidates = self._python_functions_by_name.get(callee_name, ())
+        if len(candidates) > 1:
+            return None, True
+        if candidates:
+            return candidates[0], True
+        return None, False
+
+    def _python_returned_type(
+        self,
+        callee_name: Optional[str],
+        caller_component_id: Optional[str],
+        import_aliases: Optional[Dict[str, Optional[str]]] = None,
+    ) -> Optional[str]:
+        """The class a Python call yields, only when it is written down somewhere.
+
+        Three routes, in order: the callee is a function or method and its
+        signature annotates the class it returns; the callee is an import alias
+        of a class that this repository declares in the module the alias names;
+        the callee is a construction, in which case the class is its own name.
+        A call to an unannotated callable names no class at all, and neither does
+        an ambiguous one (the name denotes a function, not a class) or a
+        construction through an alias known to name something outside the index.
+        The construction name is kept as a last resort so `repo = module.Repo()`
+        still types.
+        """
+        callable_id, is_callable = self._python_callable_for(
+            callee_name or "", caller_component_id
+        )
+        if is_callable:
+            return self._python_return_types.get(callable_id) if callable_id else None
+
+        if not callee_name or callee_name.startswith(("self.", "cls.")):
+            return None
+
+        constructed = callee_name.rsplit(".", 1)[-1]
+        if import_aliases is not None and constructed in import_aliases:
+            # None here is an unverified alias, not "no import": the name does
+            # name an import, so it cannot also be this repository's class.
+            return import_aliases[constructed]
+        return constructed
+
+    def _python_chained_call_type(
+        self,
+        receiver_call: Any,
+        caller_component_id: Optional[str],
+        import_aliases: Optional[Dict[str, Optional[str]]] = None,
+    ) -> Optional[str]:
+        """The class a call on the value another call returns is called on.
+
+        `make_repo().save()` carries no local variable, so the receiver's type
+        can only come from the callee's annotated return type (or from an
+        import-aliased construction).
+        """
+        if receiver_call is None or not receiver_call.children:
+            return None
+        callee_name = self._python_dotted_name(receiver_call.children[0])
+        return self._python_returned_type(callee_name, caller_component_id, import_aliases)
+
+    def _python_import_aliases(
+        self, root_node: Any, component_id: Optional[str]
+    ) -> Dict[str, Optional[str]]:
+        """Map each import alias in the caller's module to the class it names.
+
+        Only `from <module> import <Class> as <alias>` is read, and only from
+        the module's own scope: an import inside a function binds nothing
+        outside it. The target is the imported class name when `<module>`
+        resolves to an indexed file that declares it. An alias that names
+        something outside the index maps to None: the name is then known NOT to
+        be a local class, so an unrelated library renamed onto a name of ours
+        (`from datetime import date as Repo`) must not type as that class.
+        """
+        location = self._file_and_parent_by_id.get(component_id or "")
+        if location is None or root_node is None or root_node.type != "module":
+            return {}
+        file_path = location[0]
+        cached = self._python_import_alias_cache.get(file_path)
+        if cached is not None:
+            return cached
+
+        aliases: Dict[str, Optional[str]] = {}
+        for statement in root_node.children:
+            if statement.type != "import_from_statement":
+                continue
+            self._collect_python_import_aliases(statement, aliases)
+        self._python_import_alias_cache[file_path] = aliases
+        return aliases
+
+    def _collect_python_import_aliases(
+        self, statement: Any, aliases: Dict[str, Optional[str]]
+    ) -> None:
+        """Record the aliases of one `from <module> import ...` statement."""
+        if len(statement.children) < 2:
+            return
+        module_node = statement.children[1]
+        if module_node.type not in ("dotted_name", "relative_import"):
+            return
+        module = self._get_node_text_simple(module_node)
+
+        for child in statement.children:
+            if child.type != "aliased_import" or len(child.children) < 3:
+                continue
+            imported_name = self._python_dotted_name(child.children[0])
+            alias = self._python_dotted_name(child.children[-1])
+            if not imported_name or not alias or alias == imported_name:
+                continue
+            class_name = imported_name.rsplit(".", 1)[-1]
+            declared = self._python_module_declares_class(module, class_name)
+            aliases[alias] = class_name if declared else None
+
+    def _python_module_declares_class(self, module: Optional[str], class_name: str) -> bool:
+        """Whether an indexed file at `module`'s path declares `class_name`.
+
+        The repository root is not known here, so the module's dotted path is
+        matched against the tail of each candidate file's path. A module path
+        that does not match any indexed file declares nothing we can verify.
+        """
+        parts = [part for part in (module or "").strip(".").split(".") if part]
+        if not parts or not class_name:
+            return False
+        suffix = "/".join(parts)
+        for path in self._python_class_paths.get(class_name, ()):
+            if path.endswith(f"/{suffix}.py") or path.endswith(f"/{suffix}/__init__.py"):
+                return True
+        return False
 
     def _extract_typescript_assignment_type(self, node: Any) -> Tuple[Optional[str], Optional[str]]:
         """Extract (var_name, type_name) from TypeScript variable declaration."""
@@ -1608,9 +1912,39 @@ class FlowAnalyzer(IFlowAnalyzer):
         return param_types
 
     def _resolve_call_with_types(
-        self, call_name: str, local_var_types: Dict[str, str], component_lookup: Dict[str, str]
+        self,
+        call_name: str,
+        local_var_types: Dict[str, str],
+        component_lookup: Dict[str, str],
+        language: Optional[str] = None,
+        caller_component_id: Optional[str] = None,
+        function_node: Any = None,
+        import_aliases: Optional[Dict[str, Optional[str]]] = None,
     ) -> Optional[str]:
         """Resolve call using local variable type information."""
+        # Python: a method call on the value another call returns
+        # (`make_repo().save()`). No variable carries the receiver, so its type
+        # comes from the callee's annotated return type. Read from the AST: the
+        # receiver either is a call or it is not, and its own arguments cannot
+        # confuse the split.
+        if (
+            language == "python"
+            and function_node is not None
+            and function_node.type == "attribute"
+            and len(function_node.children) >= 3
+            and function_node.children[0].type == "call"
+        ):
+            class_name = self._python_chained_call_type(
+                function_node.children[0], caller_component_id, import_aliases
+            )
+            method_name = self._get_node_text_simple(function_node.children[2])
+            if not class_name or not method_name:
+                return None
+            target_id = self._resolve_typed_method(class_name, method_name, component_lookup)
+            if target_id:
+                logger.debug(f"Resolved {call_name} -> {target_id} via returned type {class_name}")
+            return target_id
+
         # Check if this is an attribute call (obj.method)
         if "." not in call_name:
             return None
@@ -1624,22 +1958,23 @@ class FlowAnalyzer(IFlowAnalyzer):
         if not class_name:
             return None
 
-        # Try to resolve ClassName.method_name
-        resolved_call = f"{class_name}.{method_name}"
-        target_id = component_lookup.get(resolved_call)
-
+        target_id = self._resolve_typed_method(class_name, method_name, component_lookup)
         if target_id:
             logger.debug(f"Resolved {call_name} -> {target_id} via type {class_name}")
+        return target_id
+
+    def _resolve_typed_method(
+        self, class_name: str, method_name: str, component_lookup: Dict[str, str]
+    ) -> Optional[str]:
+        """Resolve `Class.method`, exactly case-qualified, then by type suffix."""
+        resolved_call = f"{class_name}.{method_name}"
+        target_id = component_lookup.get(resolved_call)
+        if target_id:
             return target_id
 
         # Resolve qualified type names (for example, api.EcommerceAPI) through
         # the first-match suffix index built alongside component_lookup.
-        target_id = self._typed_method_lookup.get(resolved_call)
-        if target_id:
-            logger.debug(f"Resolved {call_name} -> {target_id} via full path")
-            return target_id
-
-        return None
+        return self._typed_method_lookup.get(resolved_call)
 
     def _extract_argument_types_at_call(
         self, call_node: Any, local_var_types: Dict[str, str], language: str

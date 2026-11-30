@@ -53,6 +53,14 @@ infrastructure together.
   calls such as `Order.empty()` still resolve. V2 spaces only.
 - Summarization retry and batch-packing edge cases, including identical
   oversized prompts being re-sent.
+- Python method calls on the value another call returns were missing from the
+  call graph even when the callee annotates the type it returns
+  (`make_repo().save()`, `repo = make_repo(); repo.save()`), and a construction
+  through an import alias (`repo = R()` for `from shop.models import Repo as R`)
+  was not typed, so the method had no callers and `trace_flow` stopped at the
+  factory. The receiver type is now taken from the resolved callee's return
+  annotation and from verified import aliases; an unannotated factory, an
+  ambiguous name, or a type outside the repository still adds no edge.
 
 ## [1.1.0] - 2026-11-27
 
