@@ -150,6 +150,47 @@ class BaseLanguageParser(ABC):
         except (IndexError, AttributeError):
             return "unknown"
 
+    # Declaration-head parts that attach to the text before them instead of
+    # taking a space: `place` + `(String sku)`, `add` + `(sku: String)`, a
+    # Kotlin receiver's `.`, and a Kotlin return-type colon. Type parameters
+    # attach only after a name (`class G<T>`), not after a keyword
+    # (`fun <T> get`); see `_signature_from_parts`.
+    _ATTACHED_SIGNATURE_TYPES = frozenset(
+        {"formal_parameters", "function_value_parameters", "primary_constructor", ".", ":"}
+    )
+
+    def _signature_from_parts(self, parts: List[tuple[str, str]]) -> Optional[str]:
+        """Join declaration-head `(node type, text)` parts into one signature.
+
+        Whitespace is normalized before the 200-character limit, so a parameter
+        list written over several lines stays one signature line. Returns None
+        when the head has no text.
+        """
+        signature = ""
+        previous_type: Optional[str] = None
+        for node_type, text in parts:
+            text = " ".join(text.split())
+            if not text:
+                continue
+            # A parameter list written over several lines collapses to one
+            # line, so trim the spaces that collapse leaves inside its parens.
+            if node_type in (
+                "formal_parameters",
+                "function_value_parameters",
+                "primary_constructor",
+            ):
+                if text.startswith("(") and text.endswith(")"):
+                    text = "(" + text[1:-1].strip() + ")"
+            attaches = node_type in self._ATTACHED_SIGNATURE_TYPES or (
+                previous_type == "."
+                or (node_type == "type_parameters" and previous_type == "identifier")
+            )
+            if signature and not attaches:
+                signature += " "
+            signature += text
+            previous_type = node_type
+        return signature[:200] or None
+
     def _get_node_text_simple(self, node: Any) -> str:
         """Get simple text content of a node."""
         try:
