@@ -445,7 +445,7 @@ export default function HyperspaceDetail() {
   // The docs carry no top-level H1 (stripped defensively), so headings don't double up.
   const combinedOverviewMd = allOverviewDocsLoaded
     ? [
-        t("hyperspaceDetail.overviewTitle", { name: hyperspace?.name ?? hyperspaceId }),
+        `# ${t("hyperspaceDetail.overviewTitle", { name: hyperspace?.name ?? hyperspaceId })}`,
         "",
         ...overviewDocDefs.flatMap((d) => [
           `## ${d.title}`,

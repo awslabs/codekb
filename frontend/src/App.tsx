@@ -59,7 +59,7 @@ function AuthCallback() {
       })
       .catch((e) => {
         console.error("Auth callback exchange threw:", e);
-        setError(`${t("auth.signInFailed")}: ${e instanceof Error ? e.message : String(e)}`);
+        setError(`${t("auth.signInError")}: ${e instanceof Error ? e.message : String(e)}`);
         sessionStorage.setItem("auth_error", "true");
       });
   }, [navigate, t]);

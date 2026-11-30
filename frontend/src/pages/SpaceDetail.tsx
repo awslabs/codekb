@@ -41,7 +41,7 @@ import { useDefaultTopK } from "../hooks/useSearchDefaults";
 import MermaidBlock from "../components/MermaidBlock";
 import CodeBlock, { languageFromPath } from "../components/CodeBlock";
 import CopyButton from "../components/CopyButton";
-import { SUPPORTED_LANGUAGES, DEFAULT_LANGUAGE } from "../i18n/languages";
+import { SUPPORTED_LANGUAGES, DEFAULT_LANGUAGE, isSupportedLanguage } from "../i18n/languages";
 import "../styles/markdown.css";
 
 const TYPE_OPTIONS = [
@@ -62,7 +62,7 @@ function stripLeadingTitleHeading(markdown: string): string {
 }
 
 export default function SpaceDetail() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const typeOptions = TYPE_OPTIONS.map((o) => ({ label: t(o.labelKey), value: o.value }));
   const { spaceId } = useParams<{ spaceId: string }>();
   const navigate = useNavigate();
@@ -139,13 +139,14 @@ export default function SpaceDetail() {
   const [overviewSubmitting, setOverviewSubmitting] = useState(false);
   // The Overview generate/regenerate buttons open a language menu; picking a
   // language starts generation in it (the request also saves it on the space).
-  // The space's stored language is shown checked; unset/unsupported means en.
+  // The space's stored language is shown checked; unset/unsupported means the
+  // current UI language.
   const storedOverviewLanguage = space?.overview_language;
-  const currentOverviewLanguage: string = SUPPORTED_LANGUAGES.some(
-    (l) => l.languageCode === storedOverviewLanguage
-  )
-    ? (storedOverviewLanguage as string)
-    : DEFAULT_LANGUAGE;
+  const currentOverviewLanguage: string = isSupportedLanguage(storedOverviewLanguage)
+    ? storedOverviewLanguage
+    : isSupportedLanguage(i18n.resolvedLanguage)
+      ? i18n.resolvedLanguage
+      : DEFAULT_LANGUAGE;
   const overviewLanguageItems = SUPPORTED_LANGUAGES.map((l) => ({
     id: l.languageCode as string,
     text: l.displayName,
@@ -431,7 +432,7 @@ export default function SpaceDetail() {
   // Docs carry no top-level H1 (stripped defensively), so headings don't double up.
   const combinedOverviewMd = allOverviewDocsLoaded
     ? [
-        t("spaceDetail.combinedTitle", { name: space?.space_name || spaceId }),
+        `# ${t("spaceDetail.combinedTitle", { name: space?.space_name || spaceId })}`,
         "",
         ...overviewDocDefs.flatMap((d) => [
           `## ${d.title}`,

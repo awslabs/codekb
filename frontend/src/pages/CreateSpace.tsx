@@ -30,6 +30,7 @@ import { api, SpaceSummary } from "../api/client";
 import {
   SUPPORTED_LANGUAGES as UI_SUPPORTED_LANGUAGES,
   DEFAULT_LANGUAGE,
+  isSupportedLanguage,
   type LanguageCode,
 } from "../i18n/languages";
 
@@ -262,7 +263,7 @@ function DuplicateStatus({ status }: { status?: string }) {
 
 export default function CreateSpace() {
   const navigate = useNavigate();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   // Source type
   const [sourceType, setSourceType] = useState<SourceType>("git");
@@ -288,15 +289,16 @@ export default function CreateSpace() {
   // Shared fields
   const [language, setLanguage] = useState(LANGUAGE_OPTIONS[0]);
   const [summarize] = useState(true);
-  // Output language for the generated overview/analysis. Always starts at the
-  // default language, independent of the current UI language.
+  // Output language for the generated overview/analysis. Follows the current UI
+  // language until the user picks one explicitly.
   const outputLanguageOptions = UI_SUPPORTED_LANGUAGES.map((l) => ({
     label: l.displayName,
     value: l.languageCode as LanguageCode,
   }));
-  const [outputLanguage, setOutputLanguage] = useState(
-    () => outputLanguageOptions.find((o) => o.value === DEFAULT_LANGUAGE) ?? outputLanguageOptions[0]
-  );
+  const uiLanguage = isSupportedLanguage(i18n.resolvedLanguage) ? i18n.resolvedLanguage : DEFAULT_LANGUAGE;
+  const [pickedOutputLanguage, setOutputLanguage] = useState<(typeof outputLanguageOptions)[number] | null>(null);
+  const outputLanguage =
+    pickedOutputLanguage ?? outputLanguageOptions.find((o) => o.value === uiLanguage) ?? outputLanguageOptions[0];
   const [omitLowBusinessRelevance, setOmitLowBusinessRelevance] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   // Pre-submit duplicate re-check (drives the submit button spinner so the
