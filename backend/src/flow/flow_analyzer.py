@@ -51,6 +51,7 @@ from .php_flow_support import (
     extract_php_parameter_types,
     extract_php_assignment_type,
     get_php_parameter_names,
+    extract_php_type_hierarchy,
 )
 from .cpp_flow_support import (
     extract_cpp_parameter_types,
@@ -111,6 +112,15 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._ids_by_file_and_name: Dict[Tuple[Path, str], List[Tuple[str, Optional[str]]]] = (
             defaultdict(list)
         )
+        # PHP only: `$this->m()` / `self::m()` / `static::m()` resolve through
+        # the caller's class chain, so the methods each class declares and the
+        # types it inherits from are indexed separately from component_lookup.
+        # Built by _index_php_class_hierarchy in id order, so a target does not
+        # depend on the order the files were indexed in.
+        self._php_methods_by_class: Dict[str, Dict[str, str]] = {}
+        self._php_type_ids_by_simple: Dict[str, List[str]] = {}
+        self._php_type_ids_by_declaration: Dict[Tuple[Path, str, int], str] = {}
+        self._php_class_relations: Dict[str, Tuple[List[str], List[str], List[str]]] = {}
         self._depth_cache: Optional[Dict[str, Any]] = None  # Cache for call graph depths
 
     def build_call_graph(
@@ -398,6 +408,10 @@ class FlowAnalyzer(IFlowAnalyzer):
         # `receiver.Method()` binds to one of these by name alone, since the
         # method lives on an unrelated static class, not the receiver's type.
         self._extension_methods_by_name: Dict[str, str] = {}
+        self._php_methods_by_class = {}
+        self._php_type_ids_by_simple = {}
+        self._php_type_ids_by_declaration = {}
+        self._php_class_relations = {}
 
         # Create the base lookup and collect the secondary indexes in one pass.
         for comp in components:
@@ -447,7 +461,15 @@ class FlowAnalyzer(IFlowAnalyzer):
                 # receiver that is genuinely an instance is resolved by its
                 # tracked type or a scoped field key, not by this. `self.m` and
                 # the exact-case `Class.m` (explicit class-qualified call) stay.
-                component_lookup[f"self.{simple_name}"] = comp.id
+                #
+                # PHP is the exception: every `$this->m()`, `self::m()` and
+                # `static::m()` arrives as `self.m`, and the receiver is the
+                # caller's own class, so one key per method name binds all of
+                # them to whichever class was indexed last. PHP resolves that
+                # name through the caller's class instead (see
+                # _resolve_php_self_call), so no global key is built for it.
+                if comp.language != "php":
+                    component_lookup[f"self.{simple_name}"] = comp.id
                 component_lookup[f"{class_name}.{simple_name}"] = comp.id
 
                 # _extract_instance_assignments previously matched methods with
@@ -471,10 +493,160 @@ class FlowAnalyzer(IFlowAnalyzer):
         # coincidental same-name edge is worse than a missing one, so type-based
         # resolution (_resolve_call_with_types) and the scoped field/instance
         # mechanisms below are the only ways a qualified call resolves.
+        # PHP's class hierarchy is not on its components, so read it from each
+        # file's tree once. This also pre-populates the shared AST cache for the
+        # call-extraction pass that follows.
+        self._index_php_class_hierarchy(components)
+
         self._add_instance_attribute_mappings(component_lookup, components, methods_by_class_suffix)
         self._build_scoped_lookup(component_lookup, components)
 
         return component_lookup
+
+    def _index_php_class_hierarchy(self, components: List[Component]) -> None:
+        """Index the PHP classes, their methods and the types they inherit from.
+
+        A PHP ``self.m`` call is resolved through the caller's class (see
+        :meth:`_resolve_php_self_call`), which needs two things the shared
+        lookup cannot express: the methods each class declares, and that
+        class's ``extends``/``implements``/trait-``use`` relations. Both are
+        collected in id order, so the same components always produce the same
+        targets whatever order the files were indexed in.
+        """
+        declarations: Dict[Path, Component] = {}
+        for comp in sorted(components, key=lambda c: c.id):
+            if comp.language != "php":
+                continue
+            if comp.type in (ComponentType.CLASS, ComponentType.INTERFACE, ComponentType.ENUM):
+                simple_name = comp.get_simple_name()
+                self._php_type_ids_by_simple.setdefault(simple_name, []).append(comp.id)
+                self._php_type_ids_by_declaration[
+                    (comp.file_path, simple_name, comp.line_number)
+                ] = comp.id
+                declarations.setdefault(comp.file_path, comp)
+            elif comp.type == ComponentType.METHOD and comp.parent_component:
+                # A PHP class cannot declare a method twice, so this is not an
+                # ambiguity; setdefault only keeps the first of a duplicate id.
+                self._php_methods_by_class.setdefault(comp.parent_component, {}).setdefault(
+                    comp.get_simple_name(), comp.id
+                )
+
+        # The relations are on the declaration, not on the component, so read
+        # them from each file's parsed tree. Files are visited in path order for
+        # the same reason: the resulting map must not depend on input order.
+        for file_path in sorted(declarations, key=str):
+            try:
+                # The cached tree is the root node, as in _extract_calls_from_ast.
+                root_node = self._get_cached_syntax_tree(declarations[file_path])
+                records = extract_php_type_hierarchy(root_node, self._get_node_text_simple)
+            except Exception as e:
+                logger.debug(f"Failed to read PHP class hierarchy in {file_path}: {e}")
+                continue
+            for name, line, base_classes, interfaces, traits in records:
+                component_id = self._php_type_ids_by_declaration.get((file_path, name, line))
+                if component_id:
+                    self._php_class_relations[component_id] = (base_classes, interfaces, traits)
+
+    def _resolve_php_self_call(self, method_name: str, class_id: Optional[str]) -> Optional[str]:
+        """Resolve a PHP ``$this->m()`` / ``self::m()`` / ``static::m()`` call.
+
+        The receiver is the caller's own object, so the target is the method
+        that object's class provides. PHP looks it up on the class itself, then
+        on the traits the class uses, then on its parent classes. An interface
+        is consulted only once no class in that chain declares the method, and
+        a base type that is not indexed (defined outside the repository) ends
+        the chain.
+
+        This cannot be a single ``self.m`` entry in the shared lookup: that map
+        holds one target per method name for the whole space, so every
+        ``$this->m()`` binds to whichever class was indexed last.
+        """
+        if not class_id:
+            return None
+        classes, interfaces = self._php_class_chain(class_id)
+        for candidate in classes:
+            target = self._php_methods_by_class.get(candidate, {}).get(method_name)
+            if target:
+                return target
+        for candidate in interfaces:
+            target = self._php_methods_by_class.get(candidate, {}).get(method_name)
+            if target:
+                return target
+        return None
+
+    def _php_class_chain(self, class_id: str) -> Tuple[List[str], List[str]]:
+        """Return the classes, then the interfaces, a ``self.m`` call can reach.
+
+        The class list is in PHP's precedence order: the caller's class, the
+        traits that class uses, its parent class, that parent's traits, and so
+        on up. Each class's own methods therefore win over a trait's, which win
+        over an inherited method. The interface list is a fallback only; it is
+        collected in the same ascent so a declaration shared by the chain is
+        offered once.
+        """
+        classes: List[str] = []
+        interfaces: List[str] = []
+        seen: Set[str] = set()
+        seen_interfaces: Set[str] = set()
+
+        def add_traits(type_id: str) -> None:
+            _, _, traits = self._php_class_relations.get(type_id, ([], [], []))
+            for trait_name in traits:
+                trait_id = self._resolve_php_type(trait_name)
+                if not trait_id or trait_id in seen:
+                    continue
+                seen.add(trait_id)
+                classes.append(trait_id)
+                # A trait can use other traits, whose methods it also provides.
+                add_traits(trait_id)
+
+        def add_interface(interface_id: str) -> None:
+            if interface_id in seen_interfaces:
+                return
+            seen_interfaces.add(interface_id)
+            interfaces.append(interface_id)
+            # An interface's parents declare the methods it exposes.
+            base_classes, _, _ = self._php_class_relations.get(interface_id, ([], [], []))
+            for base_name in base_classes:
+                base_id = self._resolve_php_type(base_name)
+                if base_id:
+                    add_interface(base_id)
+
+        current: Optional[str] = class_id
+        while current and current not in seen:
+            seen.add(current)
+            classes.append(current)
+            base_classes, implemented, _ = self._php_class_relations.get(current, ([], [], []))
+            for interface_name in implemented:
+                interface_id = self._resolve_php_type(interface_name)
+                if interface_id:
+                    add_interface(interface_id)
+            add_traits(current)
+            current = self._resolve_php_type(base_classes[0]) if base_classes else None
+
+        return classes, interfaces
+
+    def _resolve_php_type(self, type_name: str) -> Optional[str]:
+        """Resolve a PHP type name as written to the component that declares it.
+
+        Two declarations with the same short name in different namespaces are
+        told apart by the qualifier the reference carries; when that still
+        leaves more than one, the id-ordered list decides, so the choice is
+        stable across runs.
+        """
+        qualified = type_name.lstrip("\\")
+        simple_name = qualified.split("\\")[-1]
+        candidates = self._php_type_ids_by_simple.get(simple_name)
+        if not candidates:
+            return None
+        if len(candidates) == 1:
+            return candidates[0]
+        dotted = qualified.replace("\\", ".")
+        for candidate in candidates:
+            local_id = candidate.split("::", 1)[-1]
+            if local_id == dotted or local_id.endswith(f".{dotted}"):
+                return candidate
+        return candidates[0]
 
     def _process_file_components(
         self,
@@ -598,6 +770,14 @@ class FlowAnalyzer(IFlowAnalyzer):
         self, call_name: str, caller_component: str, component_lookup: Dict[str, str]
     ) -> Optional[str]:
         """Resolve call name considering scope hierarchy."""
+        caller = self._file_and_parent_by_id.get(caller_component)
+        # PHP's `$this->m()`, `self::m()` and `static::m()` all arrive as
+        # `self.m`, and their receiver is the caller's own object. Resolve the
+        # name through the caller's class chain instead of the shared lookup,
+        # which deliberately holds no `self.m` key for PHP.
+        if caller is not None and caller[2] == "php" and call_name.startswith("self."):
+            return self._resolve_php_self_call(call_name.split(".", 1)[1], caller[1])
+
         # First try scoped resolution
         scoped_key = f"{caller_component}::{call_name}"
         if scoped_key in component_lookup:
@@ -605,7 +785,6 @@ class FlowAnalyzer(IFlowAnalyzer):
 
         # Fall back to regular resolution
         target = component_lookup.get(call_name)
-        caller = self._file_and_parent_by_id.get(caller_component)
         resolved = self._file_and_parent_by_id.get(target) if target else None
         if caller is None or resolved is None or resolved[0] == caller[0]:
             return target
