@@ -196,3 +196,50 @@ def extract_cpp_assignment_type(node: Any, get_node_text_fn) -> Tuple[Optional[s
         return var_name, type_name
 
     return None, None
+
+
+# Declarations that can name a base type, and the clause that names it. The
+# clause also carries the access specifier (`public Base`), which _unwrap_type
+# reduces to None, so only the base types are collected.
+_HERITAGE_DECLARATION_TYPES = frozenset({"class_specifier", "struct_specifier"})
+_HERITAGE_NODE_TYPE = "base_class_clause"
+
+
+def extract_cpp_supertypes(root_node: Any, get_node_text_fn) -> Dict[str, List[str]]:
+    """Return the base types of every class and struct in a file.
+
+    Maps a declaration's simple name to the base types in its
+    ``base_class_clause``, in declaration order. C++ needs this even for a
+    member the class itself declares: a template calling ``this->m()`` on a
+    dependent base names a member that is often declared only in a base. The
+    call graph follows the names to resolve ``this.m`` against the caller's own
+    class and its bases; a base the repository does not declare finds no class
+    component and yields no edge.
+    """
+    supertypes: Dict[str, List[str]] = {}
+    stack = [root_node]
+    while stack:
+        current = stack.pop()
+        if current.type in _HERITAGE_DECLARATION_TYPES:
+            class_name = _unwrap_type(current.child_by_field_name("name"), get_node_text_fn)
+            if class_name:
+                names = supertypes.setdefault(class_name, [])
+                for child in current.children:
+                    if child.type == _HERITAGE_NODE_TYPE:
+                        names.extend(_base_clause_names(child, get_node_text_fn))
+        stack.extend(reversed(current.children))
+    return supertypes
+
+
+def _base_clause_names(node: Any, get_node_text_fn) -> List[str]:
+    """Simple names of the types one ``base_class_clause`` declares.
+
+    A qualified base (``std::vector<int>``) reduces to its last segment, so the
+    name is the one a class component keys on.
+    """
+    names: List[str] = []
+    for child in node.children:
+        base = _unwrap_type(child, get_node_text_fn)
+        if base:
+            names.append(_last_segment(_strip_generics(base)))
+    return names

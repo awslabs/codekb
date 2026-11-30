@@ -877,3 +877,71 @@ def _inferred_value_type(value_nodes: List[Any], get_node_text_fn: NodeTextFn) -
         return constructed
 
     return _cast_type(without_cascades, get_node_text_fn)
+
+
+# Declarations that can name a base type. A class writes its superclass through
+# `extends` and its interfaces through `implements`; the grammar folds `extends`
+# and `with` into one `superclass` node. A mixin cannot be extended or
+# implemented, so its `on` constraints are its only base types.
+_HERITAGE_DECLARATION_TYPES = frozenset(
+    {"class_definition", "mixin_declaration", "enum_declaration"}
+)
+_HERITAGE_NODE_TYPES = ("superclass", "interfaces")
+
+
+def extract_dart_supertypes(root_node: Any, get_node_text_fn: NodeTextFn) -> Dict[str, List[str]]:
+    """Find the base types of every class, mixin and enum in a subtree.
+
+    Maps a declaration's simple name to the simple names it extends, mixes in or
+    implements, in declaration order. The call graph follows these to resolve
+    ``this.m()`` and ``super.m()`` against the caller's own class and the bases
+    it inherits from. Only the written name is returned, so a base that the
+    repository does not declare finds no class component and yields no edge.
+    """
+    supertypes: Dict[str, List[str]] = {}
+    # Explicit stack rather than recursion, as the field walk above uses: a
+    # deeply nested file must not exhaust the interpreter's stack.
+    stack = [root_node]
+    while stack:
+        current = stack.pop()
+        if current.type in _HERITAGE_DECLARATION_TYPES:
+            class_name = _first_child_text(current, "identifier", get_node_text_fn)
+            if class_name:
+                names = supertypes.setdefault(class_name, [])
+                names.extend(_base_type_names(current, get_node_text_fn))
+        stack.extend(reversed(current.children))
+    return supertypes
+
+
+def _base_type_names(node: Any, get_node_text_fn: NodeTextFn) -> List[str]:
+    """Simple names of the types one Dart declaration inherits from, in order."""
+    names: List[str] = []
+    for child in node.children:
+        if child.type in _HERITAGE_NODE_TYPES:
+            for member in child.children:
+                if member.type == "mixins":
+                    candidates = member.children
+                else:
+                    candidates = (member,)
+                for candidate in candidates:
+                    if candidate.type in ("type_identifier", "identifier"):
+                        simple = _simple_base_name(_text(candidate, get_node_text_fn))
+                        if simple:
+                            names.append(simple)
+        elif node.type == "mixin_declaration" and child.type == "type_identifier":
+            # `mixin M on Base`: the constraint is the type M's own `super.m()`
+            # resolves to, and the declaration's name is an `identifier`, not a
+            # `type_identifier`, so it is never collected here.
+            simple = _simple_base_name(_text(child, get_node_text_fn))
+            if simple:
+                names.append(simple)
+    return names
+
+
+def _simple_base_name(text: Optional[str]) -> Optional[str]:
+    """``prefix.Base<T>`` -> ``Base``, the name a class component keys on."""
+    if not text:
+        return None
+    name = text.split("<", 1)[0].strip()
+    name = name.rsplit(".", 1)[-1].strip()
+    return name or None

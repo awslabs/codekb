@@ -26,6 +26,7 @@ from .java_flow_support import (
     extract_java_assignment_type,
     get_java_parameter_names,
     extract_java_field_types,
+    extract_java_supertypes,
 )
 from .go_flow_support import (
     extract_go_parameter_types,
@@ -36,11 +37,13 @@ from .kotlin_flow_support import (
     extract_kotlin_parameter_types,
     extract_kotlin_assignment_type,
     get_kotlin_parameter_names,
+    extract_kotlin_supertypes,
 )
 from .csharp_flow_support import (
     extract_csharp_parameter_types,
     extract_csharp_assignment_type,
     get_csharp_parameter_names,
+    extract_csharp_supertypes,
 )
 from .rust_flow_support import (
     extract_rust_parameter_types,
@@ -56,6 +59,7 @@ from .cpp_flow_support import (
     extract_cpp_parameter_types,
     extract_cpp_assignment_type,
     get_cpp_parameter_names,
+    extract_cpp_supertypes,
 )
 from .ruby_flow_support import (
     extract_ruby_assignment_type,
@@ -67,6 +71,7 @@ from .dart_flow_support import (
     extract_dart_assignment_type,
     get_dart_parameter_names,
     extract_dart_field_types,
+    extract_dart_supertypes,
 )
 from .typescript_flow_support import extract_typescript_field_types
 
@@ -75,6 +80,23 @@ logger = get_logger(__name__)
 
 # Languages where an unqualified call inside a class can name another member of it.
 _BARE_CALLS_REACH_MEMBERS = frozenset({"java", "csharp", "cpp", "kotlin", "dart", "c"})
+
+# Languages whose parsers keep an explicit receiver on a member call the language
+# writes as `this` (`this.m()`, C++ `this->m()`) or `super` (`super.m()`). The
+# resolver reads such a call through the caller's own class and its base classes;
+# no language here lets a variable be named `this` or `super` (both are keywords),
+# so the prefix always means the receiver.
+_RECEIVER_CALL_LANGUAGES = frozenset({"cpp", "java", "kotlin", "csharp", "dart"})
+
+# Base-type readers: a language's heritage clause read from the syntax tree, never
+# a regex over the source, because a string literal or a comment can spell one.
+_SUPERTYPE_READERS = {
+    "java": extract_java_supertypes,
+    "kotlin": extract_kotlin_supertypes,
+    "csharp": extract_csharp_supertypes,
+    "cpp": extract_cpp_supertypes,
+    "dart": extract_dart_supertypes,
+}
 
 
 class FlowAnalyzer(IFlowAnalyzer):
@@ -111,6 +133,15 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._ids_by_file_and_name: Dict[Tuple[Path, str], List[Tuple[str, Optional[str]]]] = (
             defaultdict(list)
         )
+        # Class-hierarchy resolution for the explicit `this` / `super` receiver
+        # calls, filled by _build_component_lookup and read by
+        # _resolve_receiver_member_call.
+        self._component_by_id: Dict[str, Component] = {}
+        self._class_ids_by_file_and_name: Dict[Tuple[Path, str], str] = {}
+        self._class_ids_by_name: Dict[str, str] = {}
+        self._methods_by_class: Dict[str, Dict[str, str]] = defaultdict(dict)
+        self._supertypes_by_file: Dict[Tuple[Path, str], Dict[str, List[str]]] = {}
+        self._class_supertypes: Dict[str, Tuple[str, ...]] = {}
         self._depth_cache: Optional[Dict[str, Any]] = None  # Cache for call graph depths
 
     def build_call_graph(
@@ -394,6 +425,12 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._typed_method_lookup = {}
         self._file_and_parent_by_id = {}
         self._ids_by_file_and_name = defaultdict(list)
+        self._component_by_id = {}
+        self._class_ids_by_file_and_name = {}
+        self._class_ids_by_name = {}
+        self._methods_by_class = defaultdict(dict)
+        self._supertypes_by_file = {}
+        self._class_supertypes = {}
         # C# extension methods indexed by their bare name. An instance-style call
         # `receiver.Method()` binds to one of these by name alone, since the
         # method lives on an unrelated static class, not the receiver's type.
@@ -409,6 +446,10 @@ class FlowAnalyzer(IFlowAnalyzer):
                 comp.parent_component,
                 comp.language,
             )
+            self._component_by_id[comp.id] = comp
+            if comp.type in (ComponentType.CLASS, ComponentType.INTERFACE):
+                self._class_ids_by_file_and_name.setdefault((comp.file_path, simple_name), comp.id)
+                self._class_ids_by_name.setdefault(simple_name, comp.id)
             if comp.type in (ComponentType.FUNCTION, ComponentType.METHOD):
                 self._ids_by_file_and_name[(comp.file_path, simple_name)].append(
                     (comp.id, comp.parent_component)
@@ -438,6 +479,11 @@ class FlowAnalyzer(IFlowAnalyzer):
 
             if comp.type == ComponentType.METHOD and comp.parent_component:
                 class_name = comp.parent_component.split(".")[-1]
+
+                # The method an explicit `this.m()` / `super.m()` call reaches,
+                # keyed by the class that declares it. First-wins on an overloaded
+                # name, matching the bare-name lookup's own policy.
+                self._methods_by_class[comp.parent_component].setdefault(simple_name, comp.id)
 
                 # NB: no `{class_name.lower()}.{method}` key. Lowercasing the
                 # class name is another coincidental receiver-name guess — it
@@ -603,6 +649,14 @@ class FlowAnalyzer(IFlowAnalyzer):
         if scoped_key in component_lookup:
             return component_lookup[scoped_key]
 
+        # `this.m()` and `super.m()` name a member of the caller's own class or of
+        # a base it inherits from. No lookup key can name them: a global `this.m`
+        # key would bind the first class that declares `m` for every caller, the
+        # first-wins defect this resolver already avoids for `self.m`.
+        receiver_target = self._resolve_receiver_member_call(call_name, caller_component)
+        if receiver_target:
+            return receiver_target
+
         # Fall back to regular resolution
         target = component_lookup.get(call_name)
         caller = self._file_and_parent_by_id.get(caller_component)
@@ -611,6 +665,118 @@ class FlowAnalyzer(IFlowAnalyzer):
             return target
         # A same-named function in the caller's own file shadows the one elsewhere.
         return self._same_file_function(call_name, caller_component, caller) or target
+
+    def _resolve_receiver_member_call(self, call_name: str, caller_component: str) -> Optional[str]:
+        """Resolve a `this.m()` / `this->m()` / `super.m()` call to its method.
+
+        `this.m` reaches a method of the caller's own class first, then one a base
+        declares; `super.m` starts at the bases. The walk stops at a base type the
+        repository does not declare, so a base outside the repository yields no
+        edge instead of binding to a method elsewhere.
+        """
+        receiver, separator, method_name = call_name.partition(".")
+        if not separator or receiver not in ("this", "super"):
+            return None
+
+        caller = self._file_and_parent_by_id.get(caller_component)
+        if caller is None or caller[2] not in _RECEIVER_CALL_LANGUAGES:
+            return None
+        class_id, language = caller[1], caller[2]
+        if not class_id:
+            return None
+
+        class_component = self._component_by_id.get(class_id)
+        declares_members = class_component is not None and class_component.type in (
+            ComponentType.CLASS,
+            ComponentType.INTERFACE,
+        )
+
+        if receiver == "this":
+            # A C++ member defined out of line is attributed to a class id the
+            # parser derives from the definition's qualified name, with no class
+            # component in that file. Its own members are still the methods under
+            # that id, so `this.m()` resolves there even though the base types
+            # cannot be read from a declaration this file does not hold.
+            if declares_members or language == "cpp":
+                own = self._methods_by_class.get(class_id, {}).get(method_name)
+                if own:
+                    return own
+        if not declares_members:
+            return None
+        return self._inherited_method(class_id, method_name)
+
+    def _inherited_method(self, class_id: str, method_name: str) -> Optional[str]:
+        """The nearest method named `method_name` declared by a base of `class_id`.
+
+        Nearest first, in declaration order within one declaration, so a base that
+        overrides its own parent's method wins over the parent it shadows. A base
+        name that resolved to no class component is not a step in the walk.
+        """
+        seen = {class_id}
+        queue = deque(self._class_base_ids(class_id))
+        while queue:
+            base_id = queue.popleft()
+            if base_id in seen:
+                continue
+            seen.add(base_id)
+            target = self._methods_by_class.get(base_id, {}).get(method_name)
+            if target:
+                return target
+            queue.extend(self._class_base_ids(base_id))
+        return None
+
+    def _class_base_ids(self, class_id: str) -> Tuple[str, ...]:
+        """The class ids `class_id` directly extends or implements, in order.
+
+        The written names come from the class's own declaration in the syntax
+        tree. A name is turned into an id only when the repository declares a
+        class of that name, preferring the declaring file's own class; anything
+        else drops out here, which is what keeps an external base from resolving.
+        When several classes share the simple name, the first the repository
+        indexed wins, the same policy the bare-name lookup uses.
+        """
+        cached = self._class_supertypes.get(class_id)
+        if cached is not None:
+            return cached
+
+        base_ids: List[str] = []
+        class_component = self._component_by_id.get(class_id)
+        if class_component is not None:
+            names = self._declared_supertypes(class_component).get(
+                class_component.get_simple_name(), ()
+            )
+            for name in names:
+                resolved = self._class_ids_by_file_and_name.get(
+                    (class_component.file_path, name)
+                ) or self._class_ids_by_name.get(name)
+                if resolved and resolved != class_id and resolved not in base_ids:
+                    base_ids.append(resolved)
+        self._class_supertypes[class_id] = tuple(base_ids)
+        return self._class_supertypes[class_id]
+
+    def _declared_supertypes(self, component: Component) -> Dict[str, List[str]]:
+        """The base-type names of every type declaration in a component's file.
+
+        Read once per file from the syntax tree, through the language's reader.
+        A language with no reader (or a file that fails to parse) contributes
+        nothing rather than a guess.
+        """
+        file_key = (component.file_path, component.language)
+        cached = self._supertypes_by_file.get(file_key)
+        if cached is not None:
+            return cached
+
+        declared: Dict[str, List[str]] = {}
+        reader = _SUPERTYPE_READERS.get(component.language)
+        if reader is not None:
+            try:
+                syntax_tree = self._get_cached_syntax_tree(component)
+                root_node = getattr(syntax_tree, "root_node", syntax_tree)
+                declared = reader(root_node, self._get_node_text_simple)
+            except Exception as e:
+                logger.debug(f"Failed to read base types in {component.file_path}: {e}")
+        self._supertypes_by_file[file_key] = declared
+        return declared
 
     def _same_file_function(
         self, call_name: str, caller_component: str, caller: Tuple[Path, Optional[str], str]
