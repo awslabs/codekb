@@ -5,6 +5,7 @@ import TopNavigation from "@cloudscape-design/components/top-navigation";
 import AppLayout from "@cloudscape-design/components/app-layout";
 import SideNavigation from "@cloudscape-design/components/side-navigation";
 import Icon from "@cloudscape-design/components/icon";
+import Box from "@cloudscape-design/components/box";
 import SpaceList from "./pages/SpaceList";
 import CreateSpace from "./pages/CreateSpace";
 import SpaceDetail from "./pages/SpaceDetail";
@@ -181,7 +182,24 @@ function Shell() {
               { type: "divider" },
               { type: "link", text: t("nav.globalSearch"), href: "/search" },
               { type: "divider" },
-              { type: "link", text: t("nav.agentHopper"), href: "/agent", info: <Icon name="gen-ai" /> },
+              {
+                type: "link",
+                // A locale with a caption (ja) shows the label over the product
+                // name in small text, so the name stays recognizable as a docs
+                // search keyword. SideNavigation types `text` as a string but
+                // renders it as a node; it is only read as a string for the
+                // collapsed-mode tooltip, which this app does not use.
+                text: (t("nav.agentHopperCaption")
+                  ? (
+                    <span style={{ display: "inline-flex", flexDirection: "column" }}>
+                      <span>{t("nav.agentHopper")}</span>
+                      <Box variant="small" color="inherit">{t("nav.agentHopperCaption")}</Box>
+                    </span>
+                  )
+                  : t("nav.agentHopper")) as string,
+                href: "/agent",
+                info: <Icon name="gen-ai" />,
+              },
               { type: "divider" },
               { type: "link", text: t("components.navGitCredentials"), href: "/git-creds" },
               { type: "link", text: t("nav.settings"), href: "/settings" },
