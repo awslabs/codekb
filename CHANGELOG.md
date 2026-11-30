@@ -35,6 +35,14 @@ infrastructure together.
 
 ### Fixed
 
+- Java methods declared in an anonymous class body or in an enum constant body
+  were indexed as methods of the enclosing class or enum: the class gained
+  methods it does not declare, and a same-named method such as `toString` became
+  an overload of the class's own, so both ids gained a hash and a
+  field-receiver call could bind to the anonymous class's method. An anonymous
+  class is now a component of its own (`Orders$1`) owning what its body
+  declares, and an enum constant with a body is a component (`Status.OPEN`)
+  owning its overrides. V2 spaces only; V1 indexing is unchanged.
 - C# member and parameter names were taken from the type when the type was a
   simple name (`DateTime CreatedAt` indexed as `DateTime`), which collapsed
   distinct members onto one id and lost source, calls, and descriptions for the
