@@ -907,6 +907,8 @@
     "copyAsMarkdown": "Markdown としてコピー",
     "regenerate": "再生成",
     "overviewLanguageLabel": "概要の言語",
+    "generateInLanguage": "{{language}}で生成",
+    "regenerateInLanguage": "{{language}}で再生成",
     "regeneratingStatus": "スペース概要を再生成しています… 既存のドキュメントを一から作り直しています。",
     "viewDoc": "{{title}} を表示",
     "loadDocFailed": "このドキュメントを読み込めませんでした。",

@@ -917,6 +917,8 @@
     "copyAsMarkdown": "Copy as Markdown",
     "regenerate": "Regenerate",
     "overviewLanguageLabel": "Overview language",
+    "generateInLanguage": "Generate in {{language}}",
+    "regenerateInLanguage": "Regenerate in {{language}}",
     "regeneratingStatus": "Regenerating Space Overview… existing documents are being rebuilt from scratch.",
     "viewDoc": "View {{title}}",
     "loadDocFailed": "Failed to load this document.",

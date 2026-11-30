@@ -139,17 +139,23 @@ export default function SpaceDetail() {
   const [overviewSubmitting, setOverviewSubmitting] = useState(false);
   // The Overview generate/regenerate buttons open a language menu; picking a
   // language starts generation in it (the request also saves it on the space).
-  // The space's stored language is shown checked; unset/unsupported means the
-  // current UI language.
+  // Items read "Generate in <language>", with the language named in the UI
+  // language. The regenerate menus check the existing overview's language
+  // (unset/unsupported means it was generated in en); the generate menu checks
+  // nothing because no overview exists yet.
   const storedOverviewLanguage = space?.overview_language;
   const currentOverviewLanguage: string = isSupportedLanguage(storedOverviewLanguage)
     ? storedOverviewLanguage
-    : isSupportedLanguage(i18n.resolvedLanguage)
-      ? i18n.resolvedLanguage
-      : DEFAULT_LANGUAGE;
+    : DEFAULT_LANGUAGE;
+  const languageNames = new Intl.DisplayNames([i18n.resolvedLanguage ?? DEFAULT_LANGUAGE], { type: "language" });
+  const languageName = (l: (typeof SUPPORTED_LANGUAGES)[number]) => languageNames.of(l.languageCode) ?? l.displayName;
+  const generateLanguageItems = SUPPORTED_LANGUAGES.map((l) => ({
+    id: l.languageCode as string,
+    text: t("spaceDetail.generateInLanguage", { language: languageName(l) }),
+  }));
   const overviewLanguageItems = SUPPORTED_LANGUAGES.map((l) => ({
     id: l.languageCode as string,
-    text: l.displayName,
+    text: t("spaceDetail.regenerateInLanguage", { language: languageName(l) }),
     itemType: "checkbox" as const,
     checked: l.languageCode === currentOverviewLanguage,
   }));
@@ -1330,7 +1336,7 @@ export default function SpaceDetail() {
                     !overviewGenerating ? (
                       <ButtonDropdown
                         variant="primary"
-                        items={overviewLanguageItems}
+                        items={generateLanguageItems}
                         loading={overviewSubmitting}
                         disabled={!overviewEnabled || overviewSubmitting || isRefreshing}
                         disabledReason={
