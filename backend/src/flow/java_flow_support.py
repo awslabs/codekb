@@ -11,6 +11,12 @@ _FIELD_DECLARATION = "field_declaration"
 _VARIABLE_DECLARATOR = "variable_declarator"
 _SIMPLE_TYPE = "type_identifier"
 
+# Declarations that can name a base type, and the clauses that name it: a
+# class extends one type, a class implements a list, an interface extends a list.
+_HERITAGE_DECLARATION_TYPES = _CLASS_NODE_TYPES | frozenset({"interface_declaration"})
+_HERITAGE_NODE_TYPES = frozenset({"superclass", "super_interfaces", "extends_interfaces"})
+_TYPE_NAME_NODES = frozenset({"type_identifier", "scoped_type_identifier", "generic_type"})
+
 
 def extract_java_parameter_types(
     node: Any, function_start_line: int, get_node_text_fn
@@ -195,3 +201,59 @@ def _first_child_of_types(node: Any, type_names: FrozenSet[str]) -> Optional[Any
         if child.type in type_names:
             return child
     return None
+
+
+def extract_java_supertypes(
+    root_node: Any, get_node_text_fn: Callable[[Any], str]
+) -> Dict[str, List[str]]:
+    """Return the base types of every type declaration in a file.
+
+    Maps a declaration's simple name to the simple names it extends or
+    implements, in declaration order. The call graph follows these to resolve
+    ``this.m()`` and ``super.m()`` against the caller's own class and the bases
+    it inherits from. Only the written name is returned, not a component: a base
+    that the repository does not declare simply finds no class component, which
+    is what keeps an external base from producing a wrong edge.
+    """
+    supertypes: Dict[str, List[str]] = {}
+    # Explicit stack rather than recursion, as the field reader above uses: a
+    # deeply nested file must not exhaust the interpreter's stack.
+    stack = [root_node]
+    while stack:
+        current = stack.pop()
+        if current.type in _HERITAGE_DECLARATION_TYPES:
+            class_name = _field_text(current.child_by_field_name("name"), get_node_text_fn)
+            if class_name:
+                names = supertypes.setdefault(class_name, [])
+                for child in current.children:
+                    if child.type in _HERITAGE_NODE_TYPES:
+                        names.extend(_heritage_type_names(child, get_node_text_fn))
+        stack.extend(reversed(current.children))
+    return supertypes
+
+
+def _heritage_type_names(node: Any, get_node_text_fn: Callable[[Any], str]) -> List[str]:
+    """Simple names of the types one ``extends`` / ``implements`` clause declares.
+
+    ``superclass`` carries one type directly; the interface clauses wrap theirs
+    in a ``type_list``. A ``generic_type`` is read for its own name, never for
+    the names in its type arguments.
+    """
+    names: List[str] = []
+    for child in node.children:
+        members = child.children if child.type == "type_list" else (child,)
+        for member in members:
+            if member.type in _TYPE_NAME_NODES:
+                simple = _simple_type_name(_field_text(member, get_node_text_fn))
+                if simple:
+                    names.append(simple)
+    return names
+
+
+def _simple_type_name(text: Optional[str]) -> Optional[str]:
+    """``com.x.Base<List<String>>`` -> ``Base``, the name a class component keys on."""
+    if not text:
+        return None
+    name = text.split("<", 1)[0].strip()
+    name = name.rsplit(".", 1)[-1].strip()
+    return name or None

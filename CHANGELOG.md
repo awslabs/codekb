@@ -35,6 +35,11 @@ infrastructure together.
 
 ### Fixed
 
+- Calls with an explicit receiver had no call-graph edge: `this.validate()` in
+  C++, Java, Kotlin, C# and Dart, C++ `this->validate()`, and Java/Kotlin
+  `super.validate()`. They now resolve through the caller's own class and the
+  base types its declaration names, and stop at a base type the repository does
+  not declare instead of binding to a same-named method elsewhere.
 - C# member and parameter names were taken from the type when the type was a
   simple name (`DateTime CreatedAt` indexed as `DateTime`), which collapsed
   distinct members onto one id and lost source, calls, and descriptions for the

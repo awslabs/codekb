@@ -215,3 +215,58 @@ def get_csharp_parameter_names(node: Any, function_start_line: int, get_node_tex
             names.append(last_identifier)
 
     return names
+
+
+# Declarations that can name a base type, and the clause that names it. A C#
+# `base_list` holds both the base class and the implemented interfaces in
+# declaration order; a record's positional parameters come before it.
+_HERITAGE_DECLARATION_TYPES = frozenset(
+    {"class_declaration", "interface_declaration", "struct_declaration", "record_declaration"}
+)
+_HERITAGE_NODE_TYPE = "base_list"
+
+
+def extract_csharp_supertypes(node: Any, get_node_text_fn) -> Dict[str, List[str]]:
+    """Return the base types of every class, interface, struct and record in a file.
+
+    Maps a declaration's simple name to the simple names in its ``base_list``,
+    in declaration order. The call graph follows these to resolve ``this.m()``
+    against the caller's own class and the bases it inherits from. Only the
+    written name is returned, so a base that the repository does not declare
+    finds no class component and yields no edge.
+    """
+    supertypes: Dict[str, List[str]] = {}
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current.type in _HERITAGE_DECLARATION_TYPES:
+            name_node = current.child_by_field_name("name")
+            class_name = get_node_text_fn(name_node) if name_node is not None else None
+            if class_name:
+                names = supertypes.setdefault(class_name, [])
+                for child in current.children:
+                    if child.type == _HERITAGE_NODE_TYPE:
+                        names.extend(_base_list_names(child, get_node_text_fn))
+        stack.extend(reversed(current.children))
+    return supertypes
+
+
+def _base_list_names(node: Any, get_node_text_fn) -> List[str]:
+    """Simple names of the types one ``base_list`` declares, without its commas."""
+    names: List[str] = []
+    for child in node.children:
+        written = _unwrap_type_node(child, get_node_text_fn)
+        if written:
+            simple = _simple_type_name(written)
+            if simple:
+                names.append(simple)
+    return names
+
+
+def _simple_type_name(text: Optional[str]) -> Optional[str]:
+    """``com.x.Base<List<string>>`` -> ``Base``, the name a class component keys on."""
+    if not text:
+        return None
+    name = _strip_generics(text).strip()
+    name = name.rsplit(".", 1)[-1].strip()
+    return name or None
