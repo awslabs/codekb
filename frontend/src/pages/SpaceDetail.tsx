@@ -256,7 +256,7 @@ export default function SpaceDetail() {
       if (e instanceof ApiError && e.isAuthorizationUnavailable) { setSpaceUnavailable(true); return; }
       showError(t("spaceDetail.errLoadSpace", { message: e.message }));
     }
-  }, [spaceId]);
+  }, [spaceId, t]);
 
   useEffect(() => {
     if (!spaceId) return;

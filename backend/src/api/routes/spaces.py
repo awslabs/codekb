@@ -18,6 +18,7 @@ from ...service.codekb_service import (
     zip_upload_enabled,
 )
 from ...core.logging_utils import get_logger
+from ...core.language_directive import MAX_LANGUAGE_SETTING_LENGTH
 from ...authz.startup import require_authorization
 from ...service.codekb_service import CodeKBService
 from ..auth import current_auth_context, require_current_user
@@ -54,17 +55,19 @@ class CreateSpaceRequest(BaseModel):
     )
     overview_language: str | None = Field(
         default=None,
+        max_length=MAX_LANGUAGE_SETTING_LENGTH,
         description=(
             "Optional lowercase language subtag (e.g. 'en', 'ja') for generated "
             "Space Overview documents. Can be changed later through "
-            "POST /spaces/{id}/generate-overview; not validated here."
+            "POST /spaces/{id}/generate-overview; only its length is capped here."
         ),
     )
     analysis_language: str | None = Field(
         default=None,
+        max_length=MAX_LANGUAGE_SETTING_LENGTH,
         description=(
             "Optional lowercase language subtag (e.g. 'en', 'ja') for generated "
-            "analysis descriptions. Set once at creation; not validated here."
+            "analysis descriptions. Set once at creation; only its length is capped here."
         ),
     )
 
@@ -92,17 +95,19 @@ class StartUploadAnalysisRequest(BaseModel):
     )
     overview_language: str | None = Field(
         default=None,
+        max_length=MAX_LANGUAGE_SETTING_LENGTH,
         description=(
             "Optional lowercase language subtag (e.g. 'en', 'ja') for generated "
             "Space Overview documents. Can be changed later through "
-            "POST /spaces/{id}/generate-overview; not validated here."
+            "POST /spaces/{id}/generate-overview; only its length is capped here."
         ),
     )
     analysis_language: str | None = Field(
         default=None,
+        max_length=MAX_LANGUAGE_SETTING_LENGTH,
         description=(
             "Optional lowercase language subtag (e.g. 'en', 'ja') for generated "
-            "analysis descriptions. Set once at creation; not validated here."
+            "analysis descriptions. Set once at creation; only its length is capped here."
         ),
     )
 

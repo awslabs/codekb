@@ -7,8 +7,11 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 
-from src.core.language_directive import resolve_language_directive
+from src.api.routes.analysis import GenerateOverviewRequest
+from src.api.routes.spaces import CreateSpaceRequest, StartUploadAnalysisRequest
+from src.core.language_directive import MAX_LANGUAGE_SETTING_LENGTH, resolve_language_directive
 from src.service.codekb_service import (
     CodeKBService,
     SpaceLanguageSettingsView,
@@ -378,3 +381,27 @@ def test_create_space_with_and_without_language():
         status = svc._read_status(r.json()["space_id"])
         assert status["overview_language"] == "ja"
         assert status["analysis_language"] == "en"
+
+
+# ── Request length cap ───────────────────────────────────────────────────
+
+_LANGUAGE_FIELDS = [
+    (CreateSpaceRequest, "overview_language", {"git_url": "https://example.com/r.git"}),
+    (CreateSpaceRequest, "analysis_language", {"git_url": "https://example.com/r.git"}),
+    (StartUploadAnalysisRequest, "overview_language", {"space_id": "s", "space_name": "n"}),
+    (StartUploadAnalysisRequest, "analysis_language", {"space_id": "s", "space_name": "n"}),
+    (GenerateOverviewRequest, "overview_language", {}),
+]
+
+
+@pytest.mark.parametrize("model, field, base", _LANGUAGE_FIELDS)
+def test_language_field_accepts_values_up_to_the_cap(model, field, base):
+    value = "x" * MAX_LANGUAGE_SETTING_LENGTH
+    assert getattr(model(**base, **{field: value}), field) == value
+
+
+@pytest.mark.parametrize("model, field, base", _LANGUAGE_FIELDS)
+def test_language_field_rejects_values_over_the_cap(model, field, base):
+    with pytest.raises(ValidationError) as exc:
+        model(**base, **{field: "x" * (MAX_LANGUAGE_SETTING_LENGTH + 1)})
+    assert [e["loc"] for e in exc.value.errors()] == [(field,)]

@@ -30,6 +30,11 @@ logger = get_logger(__name__)
 # default never adds an instruction line, keeping existing behaviour unchanged.
 DEFAULT_LANGUAGE_CODE = "en"
 
+# Longest language setting the API accepts. Values are stored as given and only
+# resolved at use, so this is a size cap, not an allow-list; 35 characters is the
+# minimum RFC 5646 (section 4.4.1) requires any length limit to allow.
+MAX_LANGUAGE_SETTING_LENGTH = 35
+
 # The single "language code -> prompt display name" mapping. Its key set is the
 # allow-list used for resolution. Adding a language means adding one row here
 # (plus the matching frontend definition). The display name is the English word

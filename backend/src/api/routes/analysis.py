@@ -16,6 +16,7 @@ from ...service.codekb_service import (
     SpaceNotFoundError,
     overview_generation_enabled,
 )
+from ...core.language_directive import MAX_LANGUAGE_SETTING_LENGTH
 from ..auth import get_current_user, require_current_user
 from ..gates import gate_read, gate_write
 
@@ -176,6 +177,7 @@ class GenerateOverviewRequest(BaseModel):
 
     overview_language: str | None = Field(
         default=None,
+        max_length=MAX_LANGUAGE_SETTING_LENGTH,
         description=(
             "Optional lowercase language subtag (e.g. 'en', 'ja'). When set, it "
             "replaces the space's overview language before this run starts and "
