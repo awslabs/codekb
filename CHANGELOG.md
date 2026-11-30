@@ -53,6 +53,11 @@ infrastructure together.
   calls such as `Order.empty()` still resolve. V2 spaces only.
 - Summarization retry and batch-packing edge cases, including identical
   oversized prompts being re-sent.
+- Rust `self.method()` and `Self::method()` calls were linked to whichever method
+  with that name was indexed last, in any `impl` block, so the target changed
+  with file order and could be a method of an unrelated type. A call now
+  resolves on the caller's type — any of its `impl` blocks, inherent or trait —
+  then on a default method of a trait that type implements.
 
 ## [1.1.0] - 2026-11-27
 

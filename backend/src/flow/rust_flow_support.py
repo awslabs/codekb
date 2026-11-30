@@ -82,6 +82,112 @@ def _unwrap_type_node(node: Any, get_node_text_fn) -> Optional[str]:
     return None
 
 
+# ── Call receivers and impl blocks ──────────────────────────────────────────
+# `self.m()` and `Self::m()` are calls on the caller's own value, so the
+# receiver's type is the type whose `impl` block holds the call site. Rust looks
+# the method up on all of that type's `impl` blocks — inherent and trait — and
+# then on the default methods of the traits it implements. Those relations are
+# on the `impl` header, not on the component, so they are read from the parsed
+# tree here and handed back as plain names for the flow analyzer to resolve.
+
+# Nodes that can carry the implementing type or the trait of an `impl` header.
+_IMPL_TYPE_NODE_TYPES = frozenset(
+    {
+        "type_identifier",
+        "scoped_type_identifier",
+        "generic_type",
+        "reference_type",
+        "primitive_type",
+        "dynamic_type",
+    }
+)
+
+_SELF_CALL_PREFIXES = ("self.", "Self.")
+
+
+def get_rust_self_call_method(call_name: str) -> Optional[str]:
+    """Return the method of a `self.m()` / `Self::m()` call, else ``None``.
+
+    The parser normalizes both receivers to `self.m` and `Self.m`. A longer name
+    (`self.field.m`, `Self::Assoc::m`) calls something the receiver holds, not
+    the receiver itself, so it is not one of these calls.
+    """
+    for prefix in _SELF_CALL_PREFIXES:
+        if call_name.startswith(prefix):
+            method_name = call_name[len(prefix) :]
+            if method_name and "." not in method_name:
+                return method_name
+            return None
+    return None
+
+
+def _impl_header(impl_node: Any, get_node_text_fn) -> Optional[Tuple[str, Optional[str]]]:
+    """Return ``(implementing type, implemented trait)`` for one `impl` block.
+
+    `impl Trait for Type` carries the trait before the `for` token and the type
+    after it; `impl Type` carries only the type. Both are unwrapped to a bare
+    name, the form the parser stores on the methods' parent component.
+    """
+    trait_node = None
+    type_node = None
+    saw_for = False
+    for child in impl_node.children:
+        if child.type == "for":
+            saw_for = True
+        elif child.type in _IMPL_TYPE_NODE_TYPES:
+            if saw_for:
+                type_node = child
+            else:
+                trait_node = child
+    if not saw_for:
+        # `impl Type` has no `for`, so the only type node is the implemented one.
+        type_node, trait_node = trait_node, None
+
+    type_name = _unwrap_type_node(type_node, get_node_text_fn) if type_node else None
+    if not type_name:
+        return None
+    trait_name = _unwrap_type_node(trait_node, get_node_text_fn) if trait_node else None
+    return type_name, trait_name
+
+
+def extract_rust_impl_relations(
+    root_node: Any, get_node_text_fn
+) -> List[Tuple[str, Optional[str], str]]:
+    """Return the implementing type and trait of every `impl` block.
+
+    One record per block: ``(implementing_type, trait, qualified_type)``.
+    ``trait`` is ``None`` for an inherent `impl Type`. ``qualified_type`` puts
+    the enclosing `mod` names in front (`inner.Type`), which tells apart two
+    same-named types declared in different modules of one file. Impl blocks are
+    read wherever they appear, including inside `mod` bodies.
+    """
+    records: List[Tuple[str, Optional[str], str]] = []
+
+    def visit(node: Any, modules: Tuple[str, ...]) -> None:
+        if node.type == "impl_item":
+            header = _impl_header(node, get_node_text_fn)
+            if header is not None:
+                type_name, trait_name = header
+                records.append((type_name, trait_name, ".".join(modules + (type_name,))))
+            # Methods live in the block's body; no nested impl can be inside it.
+            return
+        if node.type == "mod_item":
+            # An impl inside `mod inner` belongs to `inner.Type`, which is how
+            # the parser chains the methods' parent id.
+            mod_name = None
+            for child in node.children:
+                if child.type == "identifier":
+                    mod_name = get_node_text_fn(child)
+                    break
+            if mod_name and mod_name != "unknown":
+                modules = modules + (mod_name,)
+        for child in node.children:
+            visit(child, modules)
+
+    visit(root_node, ())
+    return records
+
+
 def _find_function_node_at_line(node: Any, function_start_line: int) -> Optional[Any]:
     """Find a function-like declaration whose start line matches the target."""
     if node.type in _FUNCTION_NODE_TYPES and node.start_point[0] == function_start_line:

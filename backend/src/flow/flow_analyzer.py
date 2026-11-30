@@ -46,6 +46,8 @@ from .rust_flow_support import (
     extract_rust_parameter_types,
     extract_rust_assignment_type,
     get_rust_parameter_names,
+    extract_rust_impl_relations,
+    get_rust_self_call_method,
 )
 from .php_flow_support import (
     extract_php_parameter_types,
@@ -111,6 +113,18 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._ids_by_file_and_name: Dict[Tuple[Path, str], List[Tuple[str, Optional[str]]]] = (
             defaultdict(list)
         )
+        # Rust only: `self.m()` and `Self::m()` resolve through the caller's
+        # type and the traits it implements, so the methods of each type, each
+        # trait's default methods and the type-to-trait relations are indexed
+        # separately from component_lookup. Built in id order, and the
+        # relations in path order, so a target does not depend on the order the
+        # files were indexed in.
+        self._rust_type_ids: Set[str] = set()
+        self._rust_type_ids_by_simple: Dict[str, List[str]] = {}
+        self._rust_trait_ids_by_simple: Dict[str, List[str]] = {}
+        self._rust_type_files: Dict[str, Path] = {}
+        self._rust_methods_by_type: Dict[str, Dict[str, str]] = {}
+        self._rust_type_relations: Dict[str, List[str]] = {}
         self._depth_cache: Optional[Dict[str, Any]] = None  # Cache for call graph depths
 
     def build_call_graph(
@@ -398,6 +412,12 @@ class FlowAnalyzer(IFlowAnalyzer):
         # `receiver.Method()` binds to one of these by name alone, since the
         # method lives on an unrelated static class, not the receiver's type.
         self._extension_methods_by_name: Dict[str, str] = {}
+        self._rust_type_ids = set()
+        self._rust_type_ids_by_simple = {}
+        self._rust_trait_ids_by_simple = {}
+        self._rust_type_files = {}
+        self._rust_methods_by_type = {}
+        self._rust_type_relations = {}
 
         # Create the base lookup and collect the secondary indexes in one pass.
         for comp in components:
@@ -447,7 +467,15 @@ class FlowAnalyzer(IFlowAnalyzer):
                 # receiver that is genuinely an instance is resolved by its
                 # tracked type or a scoped field key, not by this. `self.m` and
                 # the exact-case `Class.m` (explicit class-qualified call) stay.
-                component_lookup[f"self.{simple_name}"] = comp.id
+                #
+                # Rust is the exception: `self.m()` and `Self::m()` both arrive
+                # as `self.m` / `Self.m`, and the receiver is the caller's own
+                # type, so one key per method name binds every such call to
+                # whichever type was indexed last. Rust resolves that name
+                # through the receiver's impl blocks instead (see
+                # _resolve_rust_self_call), so no global key is built for it.
+                if comp.language != "rust":
+                    component_lookup[f"self.{simple_name}"] = comp.id
                 component_lookup[f"{class_name}.{simple_name}"] = comp.id
 
                 # _extract_instance_assignments previously matched methods with
@@ -471,10 +499,196 @@ class FlowAnalyzer(IFlowAnalyzer):
         # coincidental same-name edge is worse than a missing one, so type-based
         # resolution (_resolve_call_with_types) and the scoped field/instance
         # mechanisms below are the only ways a qualified call resolves.
+        # Rust's `impl` blocks and traits are not on its components either, so
+        # read them from each file's tree once. This also pre-populates the
+        # shared AST cache for the call-extraction pass that follows.
+        self._index_rust_types(components)
+
         self._add_instance_attribute_mappings(component_lookup, components, methods_by_class_suffix)
         self._build_scoped_lookup(component_lookup, components)
 
         return component_lookup
+
+    def _index_rust_types(self, components: List[Component]) -> None:
+        """Index the Rust types, their methods and the traits they implement.
+
+        A Rust ``self.m`` call is resolved through the receiver's type (see
+        :meth:`_resolve_rust_self_call`), which needs the methods of every
+        ``impl`` block of that type, the traits those blocks name, and each
+        trait's default methods. All three are collected in id order — the
+        relations in path order — so the same components always resolve to the
+        same target whatever order the files were indexed in.
+        """
+        # One pass collects Rust's components; the lookups below reuse them, so
+        # building the Rust indexes does not add a second walk over every
+        # component. The collected lists are then read in id order.
+        rust_files: Dict[Path, Component] = {}
+        rust_types: List[Component] = []
+        rust_methods: List[Component] = []
+        for comp in components:
+            if comp.language != "rust":
+                continue
+            rust_files.setdefault(comp.file_path, comp)
+            if comp.type in (ComponentType.CLASS, ComponentType.INTERFACE, ComponentType.ENUM):
+                rust_types.append(comp)
+            elif comp.type == ComponentType.METHOD:
+                rust_methods.append(comp)
+
+        for comp in sorted(rust_types, key=lambda c: c.id):
+            simple_name = comp.get_simple_name()
+            self._rust_type_ids.add(comp.id)
+            self._rust_type_ids_by_simple.setdefault(simple_name, []).append(comp.id)
+            self._rust_type_files[comp.id] = comp.file_path
+            if comp.type == ComponentType.INTERFACE:
+                self._rust_trait_ids_by_simple.setdefault(simple_name, []).append(comp.id)
+
+        for comp in sorted(rust_methods, key=lambda c: c.id):
+            # A trait's signature declares a method without providing one, so it
+            # cannot be a call target; only an implementation can.
+            if not comp.parent_component or comp.attributes.is_abstract:
+                continue
+            type_key = self._rust_type_key_for_parent(comp)
+            if type_key:
+                # Inherent methods and trait-impl methods can share a name; the
+                # id-ordered first one is kept, so the choice is stable.
+                self._rust_methods_by_type.setdefault(type_key, {}).setdefault(
+                    comp.get_simple_name(), comp.id
+                )
+
+        # The trait relations are on the `impl` header, not on the component, so
+        # read them from each file's parsed tree. Files are visited in path
+        # order for the same reason: the map must not depend on input order.
+        for file_path in sorted(rust_files, key=str):
+            try:
+                # The cached tree is the root node, as in _extract_calls_from_ast.
+                root_node = self._get_cached_syntax_tree(rust_files[file_path])
+                relations = extract_rust_impl_relations(root_node, self._get_node_text_simple)
+            except Exception as e:
+                logger.debug(f"Failed to read Rust impl blocks in {file_path}: {e}")
+                continue
+            for type_name, trait_name, qualified_name in relations:
+                if not trait_name:
+                    # An inherent impl adds no trait relation.
+                    continue
+                trait_id = self._resolve_rust_trait_id(trait_name, file_path)
+                if trait_id is None:
+                    # The trait is declared outside the repository, so its
+                    # default methods are not indexed: the chain stops here.
+                    continue
+                type_key = self._rust_type_key(type_name, file_path, qualified_name)
+                traits = self._rust_type_relations.setdefault(type_key, [])
+                if trait_id not in traits:
+                    traits.append(trait_id)
+
+    def _resolve_rust_self_call(
+        self, method_name: str, caller_parent: Optional[str], file_path: Path
+    ) -> Optional[str]:
+        """Resolve a Rust ``self.m()`` / ``Self::m()`` call on the caller's type.
+
+        `self` is the caller's own value, so the target is the method that the
+        caller's type provides: a method of one of its ``impl`` blocks first —
+        inherent or trait — and then a default method of a trait the type
+        implements. A trait or type the repository does not declare ends the
+        chain, since its methods are not indexed.
+
+        This cannot be a single ``self.m`` entry in the shared lookup: that map
+        holds one target per method name for the whole space, so every such call
+        binds to whichever type was indexed last.
+        """
+        if not caller_parent:
+            return None
+        if caller_parent in self._rust_type_ids:
+            type_key: Optional[str] = caller_parent
+        else:
+            # The impl block names a type that another file declares, or one the
+            # repository does not declare at all; resolve it by name.
+            type_name = self._rust_type_name_from_parent(caller_parent)
+            type_key = self._rust_type_key(type_name, file_path) if type_name else None
+        if not type_key:
+            return None
+
+        target = self._rust_methods_by_type.get(type_key, {}).get(method_name)
+        if target:
+            return target
+        for trait_id in self._rust_type_relations.get(type_key, ()):
+            target = self._rust_methods_by_type.get(trait_id, {}).get(method_name)
+            if target:
+                return target
+        return None
+
+    def _rust_type_key_for_parent(self, comp: Component) -> Optional[str]:
+        """The key a method's type is indexed under, from its impl-block parent."""
+        parent_id = comp.parent_component
+        if not parent_id:
+            return None
+        if parent_id in self._rust_type_ids:
+            return parent_id
+        type_name = self._rust_type_name_from_parent(parent_id)
+        return self._rust_type_key(type_name, comp.file_path) if type_name else None
+
+    def _rust_type_key(
+        self, type_name: str, file_path: Path, qualified_name: Optional[str] = None
+    ) -> str:
+        """The key a Rust type's methods and implemented traits are indexed under.
+
+        A type the repository declares is keyed by its component id. An impl
+        block for a type it does not declare — a foreign type or a generic
+        parameter — is keyed by name, which is all the component tree records.
+        """
+        resolved = self._resolve_rust_type_id(type_name, file_path, qualified_name)
+        return resolved or f"name:{type_name}"
+
+    def _resolve_rust_type_id(
+        self, type_name: str, file_path: Path, qualified_name: Optional[str] = None
+    ) -> Optional[str]:
+        """Resolve a Rust type name as written to the component that declares it."""
+        candidates = self._rust_type_ids_by_simple.get(type_name, [])
+        if not candidates:
+            return None
+        if len(candidates) == 1:
+            return candidates[0]
+        # The impl header's own `mod` chain names the declaration when the type
+        # is local to the same module; an id is `prefix[.mod...].Type`, so the
+        # chain compares against every segment after the file prefix.
+        if qualified_name:
+            expected = qualified_name.split(".")
+            for candidate in candidates:
+                local_segments = candidate.split("::", 1)[-1].split(".")[1:]
+                if local_segments == expected:
+                    return candidate
+        # Two declarations share the type name; prefer the one in this file.
+        for candidate in candidates:
+            if self._rust_type_files.get(candidate) == file_path:
+                return candidate
+        # Otherwise the id-ordered first declaration decides, so the choice is
+        # the same whatever order the files were indexed in.
+        return candidates[0]
+
+    def _resolve_rust_trait_id(self, trait_name: str, file_path: Path) -> Optional[str]:
+        """Resolve a Rust trait name as written to the trait that declares it."""
+        candidates = self._rust_trait_ids_by_simple.get(trait_name, [])
+        if not candidates:
+            return None
+        if len(candidates) == 1:
+            return candidates[0]
+        for candidate in candidates:
+            if self._rust_type_files.get(candidate) == file_path:
+                return candidate
+        return candidates[0]
+
+    @staticmethod
+    def _rust_type_name_from_parent(parent_id: str) -> Optional[str]:
+        """The type name at the end of an impl-block parent id.
+
+        The parser chains the type onto the file prefix or the enclosing module
+        (`stem.Type`, `stem.mod.Type`). An impl header it cannot fully normalize
+        (`&'a mut Type`) keeps its modifiers in the id; the last word is still
+        the type name.
+        """
+        words = parent_id.rsplit(".", 1)[-1].split()
+        if not words:
+            return None
+        return words[-1].lstrip("&") or None
 
     def _process_file_components(
         self,
@@ -598,6 +812,16 @@ class FlowAnalyzer(IFlowAnalyzer):
         self, call_name: str, caller_component: str, component_lookup: Dict[str, str]
     ) -> Optional[str]:
         """Resolve call name considering scope hierarchy."""
+        caller = self._file_and_parent_by_id.get(caller_component)
+        # Rust's `self.m()` and `Self::m()` arrive as `self.m` / `Self.m`, and
+        # their receiver is the caller's own type. Resolve the name through that
+        # type's impl blocks instead of the shared lookup, which deliberately
+        # holds no `self.m` key for Rust.
+        if caller is not None and caller[2] == "rust":
+            method_name = get_rust_self_call_method(call_name)
+            if method_name is not None:
+                return self._resolve_rust_self_call(method_name, caller[1], caller[0])
+
         # First try scoped resolution
         scoped_key = f"{caller_component}::{call_name}"
         if scoped_key in component_lookup:
@@ -605,7 +829,6 @@ class FlowAnalyzer(IFlowAnalyzer):
 
         # Fall back to regular resolution
         target = component_lookup.get(call_name)
-        caller = self._file_and_parent_by_id.get(caller_component)
         resolved = self._file_and_parent_by_id.get(target) if target else None
         if caller is None or resolved is None or resolved[0] == caller[0]:
             return target
