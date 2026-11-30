@@ -76,6 +76,13 @@ logger = get_logger(__name__)
 # Languages where an unqualified call inside a class can name another member of it.
 _BARE_CALLS_REACH_MEMBERS = frozenset({"java", "csharp", "cpp", "kotlin", "dart", "c"})
 
+# Languages whose bare calls only reach a declaration written in the same
+# family (TypeScript/JavaScript). A TS/JS bare call names a module-scope
+# binding or an imported binding, so a same-named function in another language
+# is not something the call can reach: an imported `round` must not bind to a
+# Python `round`.
+_LANGUAGE_BOUND_BARE_CALLS = frozenset({"typescript", "javascript"})
+
 
 class FlowAnalyzer(IFlowAnalyzer):
     """
@@ -111,6 +118,9 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._ids_by_file_and_name: Dict[Tuple[Path, str], List[Tuple[str, Optional[str]]]] = (
             defaultdict(list)
         )
+        # TS/JS components by bare name: the language-bound fallback for a
+        # bare call in a TS/JS file (see _resolve_bare_call_within_language).
+        self._ts_js_ids_by_name: Dict[str, str] = {}
         self._depth_cache: Optional[Dict[str, Any]] = None  # Cache for call graph depths
 
     def build_call_graph(
@@ -394,6 +404,7 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._typed_method_lookup = {}
         self._file_and_parent_by_id = {}
         self._ids_by_file_and_name = defaultdict(list)
+        self._ts_js_ids_by_name = {}
         # C# extension methods indexed by their bare name. An instance-style call
         # `receiver.Method()` binds to one of these by name alone, since the
         # method lives on an unrelated static class, not the receiver's type.
@@ -409,6 +420,13 @@ class FlowAnalyzer(IFlowAnalyzer):
                 comp.parent_component,
                 comp.language,
             )
+            # First-wins, matching the bare-name lookup below. Kept separately
+            # from that lookup so a foreign component that claimed the name
+            # first does not hide the TS/JS declaration a TS/JS call reaches.
+            # Only module-scope components: a bare call names a module binding
+            # or an import, never a method buried in a class.
+            if comp.language in _LANGUAGE_BOUND_BARE_CALLS and comp.parent_component is None:
+                self._ts_js_ids_by_name.setdefault(simple_name, comp.id)
             if comp.type in (ComponentType.FUNCTION, ComponentType.METHOD):
                 self._ids_by_file_and_name[(comp.file_path, simple_name)].append(
                     (comp.id, comp.parent_component)
@@ -606,11 +624,44 @@ class FlowAnalyzer(IFlowAnalyzer):
         # Fall back to regular resolution
         target = component_lookup.get(call_name)
         caller = self._file_and_parent_by_id.get(caller_component)
+        if caller is not None and "." not in call_name and caller[2] in _LANGUAGE_BOUND_BARE_CALLS:
+            return self._resolve_bare_call_within_language(
+                call_name, caller_component, caller, target
+            )
         resolved = self._file_and_parent_by_id.get(target) if target else None
         if caller is None or resolved is None or resolved[0] == caller[0]:
             return target
         # A same-named function in the caller's own file shadows the one elsewhere.
         return self._same_file_function(call_name, caller_component, caller) or target
+
+    def _resolve_bare_call_within_language(
+        self,
+        call_name: str,
+        caller_component: str,
+        caller: Tuple[Path, Optional[str], str],
+        target: Optional[str],
+    ) -> Optional[str]:
+        """Resolve a bare TS/JS call to a TS/JS declaration only.
+
+        A bare call in a TypeScript or JavaScript file names a module-scope
+        binding or an imported binding (``import { round } from "lodash"``).
+        Neither can name a function in another language, so the repository-wide
+        simple-name lookup must not bind it to one: a Python ``round`` is not a
+        callee a TS/JS ``round()`` call can reach. The caller's own file still
+        wins, and a TS/JS declaration of the name still resolves wherever the
+        index found it, so genuine same-file and same-module edges survive. A
+        package import has no component here and stays unresolved.
+        """
+        local = self._same_file_function(call_name, caller_component, caller)
+        if local:
+            return local
+        if target:
+            resolved = self._file_and_parent_by_id.get(target)
+            if resolved is None or resolved[2] in _LANGUAGE_BOUND_BARE_CALLS:
+                return target
+        # The name bound a foreign-language component (or nothing at all).
+        # Fall back to the TS/JS declaration of that name, if the repo has one.
+        return self._ts_js_ids_by_name.get(call_name)
 
     def _same_file_function(
         self, call_name: str, caller_component: str, caller: Tuple[Path, Optional[str], str]

@@ -41,6 +41,11 @@ infrastructure together.
   rest. Names are now read from the declaration's `name` field.
 - C# extension-method calls (`value.Slugify()`) were missing from the call
   graph; they now resolve to the extension method's definition.
+- A bare TypeScript/JavaScript call was resolved by simple name over the whole
+  repository, so an imported name such as `round` could link to a same-named
+  Python function and `show_dependencies` reported a caller that never calls
+  it. Such a call now resolves only to a TS/JS declaration (including the
+  caller's own file), so genuine same-file and same-module calls still resolve.
 - Kotlin extension properties were indexed without their receiver type, so
   `val Order.isEligible` got the same id as `fun isEligible` in the same file
   and replaced it, losing the function's source, calls, and description. The id
