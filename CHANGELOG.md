@@ -53,6 +53,10 @@ infrastructure together.
   calls such as `Order.empty()` still resolve. V2 spaces only.
 - Summarization retry and batch-packing edge cases, including identical
   oversized prompts being re-sent.
+- TypeScript and JavaScript bare calls now follow the calling file's named
+  imports instead of resolving the name across the repository, so an aliased
+  import (`import { validate as validateOrder }`) gains an edge and the target
+  no longer depends on the order files were indexed in.
 
 ## [1.1.0] - 2026-11-27
 

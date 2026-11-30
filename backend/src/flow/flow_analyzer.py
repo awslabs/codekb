@@ -5,6 +5,7 @@ This module provides call graph construction, execution flow tracing,
 and dependency analysis functionality.
 """
 
+import os
 from typing import List, Dict, Optional, Set, Tuple, Any
 from collections import defaultdict, deque
 from pathlib import Path
@@ -68,13 +69,31 @@ from .dart_flow_support import (
     get_dart_parameter_names,
     extract_dart_field_types,
 )
-from .typescript_flow_support import extract_typescript_field_types
+from .typescript_flow_support import (
+    extract_typescript_field_types,
+    extract_typescript_imports,
+)
 
 
 logger = get_logger(__name__)
 
 # Languages where an unqualified call inside a class can name another member of it.
 _BARE_CALLS_REACH_MEMBERS = frozenset({"java", "csharp", "cpp", "kotlin", "dart", "c"})
+
+# A relative TypeScript/JavaScript import may omit the extension and name a
+# directory's index file. Only these are tried, so an import never binds to a
+# component from a different language's file.
+_TS_MODULE_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+
+
+def _normalized_module_path(path: Any) -> str:
+    """Key a file path for cross-file lookup, without touching the filesystem.
+
+    Import specifiers are joined onto the importing file's directory and
+    normalized the same way, so a relative ``../x`` collapses to the same key as
+    the scanned file it names.
+    """
+    return os.path.normpath(os.path.abspath(str(path)))
 
 
 class FlowAnalyzer(IFlowAnalyzer):
@@ -111,6 +130,14 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._ids_by_file_and_name: Dict[Tuple[Path, str], List[Tuple[str, Optional[str]]]] = (
             defaultdict(list)
         )
+        # Cross-file resolution for TS/JS named imports. Keyed by normalized file
+        # path, since an import specifier is resolved to a file rather than to a
+        # component id.
+        self._ids_by_normalized_file_and_name: Dict[
+            Tuple[str, str], List[Tuple[str, Optional[str]]]
+        ] = defaultdict(list)
+        self._indexed_module_files: Set[str] = set()
+        self._imported_targets_by_file: Dict[Path, Dict[str, str]] = {}
         self._depth_cache: Optional[Dict[str, Any]] = None  # Cache for call graph depths
 
     def build_call_graph(
@@ -145,6 +172,7 @@ class FlowAnalyzer(IFlowAnalyzer):
             self._dart_inferred_named_param_types.clear()
             self._file_cache.clear()
             self._inferred_param_types.clear()
+            self._imported_targets_by_file.clear()
 
             # Reuse phase-1 parsed trees when the caller hands them over, so the
             # call-extraction pass does not re-read and re-parse every file.
@@ -394,6 +422,10 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._typed_method_lookup = {}
         self._file_and_parent_by_id = {}
         self._ids_by_file_and_name = defaultdict(list)
+        self._ids_by_normalized_file_and_name = defaultdict(list)
+        self._indexed_module_files = set()
+        # One component per TS/JS file, for the import pass below.
+        ts_file_components: Dict[Path, Component] = {}
         # C# extension methods indexed by their bare name. An instance-style call
         # `receiver.Method()` binds to one of these by name alone, since the
         # method lives on an unrelated static class, not the receiver's type.
@@ -413,6 +445,16 @@ class FlowAnalyzer(IFlowAnalyzer):
                 self._ids_by_file_and_name[(comp.file_path, simple_name)].append(
                     (comp.id, comp.parent_component)
                 )
+                # The same index keyed by a normalized path, so a relative import
+                # can find the exported function's file. Only TS/JS files are
+                # module targets, and only a file holding a callable can be one.
+                if comp.language in ("typescript", "javascript"):
+                    normalized_file = _normalized_module_path(comp.file_path)
+                    self._ids_by_normalized_file_and_name[(normalized_file, simple_name)].append(
+                        (comp.id, comp.parent_component)
+                    )
+                    self._indexed_module_files.add(normalized_file)
+                    ts_file_components.setdefault(comp.file_path, comp)
                 # First-wins on an ambiguous extension-method name, matching the
                 # bare-name lookup's own policy.
                 if comp.attributes.is_extension:
@@ -473,6 +515,9 @@ class FlowAnalyzer(IFlowAnalyzer):
         # mechanisms below are the only ways a qualified call resolves.
         self._add_instance_attribute_mappings(component_lookup, components, methods_by_class_suffix)
         self._build_scoped_lookup(component_lookup, components)
+        # Needs the per-file index above, and runs after the field pass so its
+        # already-parsed TS/JS trees are reused rather than read again.
+        self._build_import_targets(ts_file_components)
 
         return component_lookup
 
@@ -598,6 +643,13 @@ class FlowAnalyzer(IFlowAnalyzer):
         self, call_name: str, caller_component: str, component_lookup: Dict[str, str]
     ) -> Optional[str]:
         """Resolve call name considering scope hierarchy."""
+        # A TS/JS file's own import declaration is the authoritative binding for
+        # a bare call. It wins over the repository-wide name lookup, whose winner
+        # otherwise depends on the order files were indexed in.
+        imported_target = self._resolve_imported_call(call_name, caller_component)
+        if imported_target:
+            return imported_target
+
         # First try scoped resolution
         scoped_key = f"{caller_component}::{call_name}"
         if scoped_key in component_lookup:
@@ -625,6 +677,86 @@ class FlowAnalyzer(IFlowAnalyzer):
                 if parent == scope and cid != caller_component:
                     return cid
         return None
+
+    def _build_import_targets(self, files: Dict[Path, Component]) -> None:
+        """Bind each TS/JS file's named imports to the component they name.
+
+        A bare call in TypeScript or JavaScript is not a repository-wide name
+        lookup: the calling file's own ``import`` declares both the module and
+        the exported symbol. Resolving those once per file keeps the call-site
+        lookup a dictionary hit and makes the result independent of the order
+        files were indexed in. An import whose module is not part of the
+        analyzed tree (a package, or a file that was not indexed) is left out,
+        so the existing name-based fallback still applies.
+        """
+        self._imported_targets_by_file = {}
+        for file_path, component in files.items():
+            try:
+                syntax_tree = self._get_cached_syntax_tree(component)
+                targets: Dict[str, str] = {}
+                for local_name, source, imported_name in extract_typescript_imports(
+                    syntax_tree, self._get_node_text_simple
+                ):
+                    module_file = self._resolve_module_file(file_path, source)
+                    if module_file is None:
+                        continue
+                    target_id = self._exported_function(module_file, imported_name)
+                    if target_id:
+                        targets[local_name] = target_id
+                if targets:
+                    self._imported_targets_by_file[file_path] = targets
+            except Exception as e:
+                logger.debug(f"Failed to map TypeScript imports in {file_path}: {e}")
+
+    def _resolve_module_file(self, importing_file: Path, specifier: str) -> Optional[str]:
+        """Resolve a relative TS/JS module specifier to an indexed file key.
+
+        Only relative specifiers are followed; a bare package name points
+        outside the analyzed tree. The candidate order is TypeScript's own: the
+        specifier as written (so an explicit ``./x.ts`` works), then each
+        extension, then each extension's directory index file.
+        """
+        if not specifier.startswith("."):
+            return None
+        base = os.path.normpath(
+            os.path.join(os.path.dirname(_normalized_module_path(importing_file)), specifier)
+        )
+        candidates = [base]
+        candidates.extend(base + extension for extension in _TS_MODULE_EXTENSIONS)
+        candidates.extend(
+            os.path.join(base, f"index{extension}") for extension in _TS_MODULE_EXTENSIONS
+        )
+        for candidate in candidates:
+            if candidate in self._indexed_module_files:
+                return candidate
+        return None
+
+    def _exported_function(self, module_file: str, imported_name: str) -> Optional[str]:
+        """The top-level callable a named import binds to in its module file.
+
+        Only a top-level function is importable by name; a same-named method is
+        reached through its class, so it is not a candidate here.
+        """
+        candidates = self._ids_by_normalized_file_and_name.get((module_file, imported_name), ())
+        for component_id, parent in candidates:
+            if parent is None:
+                return component_id
+        return None
+
+    def _resolve_imported_call(self, call_name: str, caller_component: str) -> Optional[str]:
+        """Resolve a bare TS/JS call through the caller file's import bindings.
+
+        Only a bare name can be a local import binding: ``a.b`` is a member
+        access on some other value. Non-TS/JS callers have no entry in the map,
+        so every other language keeps its existing resolution.
+        """
+        if "." in call_name:
+            return None
+        caller = self._file_and_parent_by_id.get(caller_component)
+        if caller is None or caller[2] not in ("typescript", "javascript"):
+            return None
+        targets = self._imported_targets_by_file.get(caller[0])
+        return targets.get(call_name) if targets else None
 
     def _add_instance_attribute_mappings(
         self,
