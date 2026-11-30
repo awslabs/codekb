@@ -2123,6 +2123,10 @@ class FlowAnalyzer(IFlowAnalyzer):
             "file": str(comp.file_path),
             "lines": f"{comp.line_number}-{comp.end_line_number}",
             "source": source,
+            # A doc comment or docstring lies outside the source lines above
+            # (or, for Python, inside them), so it is passed beside the source
+            # for the summarizer instead of widening the component's lines.
+            "documentation": comp.attributes.documentation,
             "calls": [],
         }
 

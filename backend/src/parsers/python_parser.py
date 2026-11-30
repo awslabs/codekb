@@ -2,6 +2,8 @@
 Python-specific parser implementation.
 """
 
+import ast
+import inspect
 from typing import List, Optional, Any
 from pathlib import Path
 
@@ -288,6 +290,35 @@ class PythonParser(BaseLanguageParser):
         except Exception:
             pass
         return parameters
+
+    def _extract_documentation(self, node: Any) -> Optional[str]:
+        """Return the docstring at the start of a declaration's body.
+
+        A Python docstring belongs to the body, unlike the comment that
+        precedes a declaration in the other grammars. Only the body's first
+        statement counts, and only when it is a string literal (possibly an
+        implicitly concatenated one); a `#` comment is never a docstring.
+        Its value is read with `ast.literal_eval` so escapes and prefixes are
+        interpreted as Python would, then cleaned like `inspect.getdoc` —
+        indentation removed and blank leading/trailing lines stripped — so what
+        is stored is the text a reader sees, not the source literal.
+        """
+        body = node.child_by_field_name("body")
+        if body is None or not body.named_children:
+            return None
+        statement = body.named_children[0]
+        if statement.type != "expression_statement" or not statement.named_children:
+            return None
+        literal = statement.named_children[0]
+        if literal.type not in ("string", "concatenated_string"):
+            return None
+        try:
+            value = ast.literal_eval(self._get_node_text(literal))
+        except (SyntaxError, ValueError):
+            return None
+        if not isinstance(value, str):
+            return None
+        return inspect.cleandoc(value) or None
 
     def _is_function_reference(self, node: Any, source_lines: List[str]) -> bool:
         """Check if a node represents a function reference (heuristic)."""

@@ -106,6 +106,17 @@ class TypeScriptParser(BaseLanguageParser):
 
         return parameters
 
+    def _extract_documentation(self, node: Any) -> Optional[str]:
+        """Return the JSDoc block comment that documents a declaration.
+
+        tree-sitter-typescript records comments as sibling `comment` nodes. An
+        `export function f` is an `export_statement` over the declaration and
+        the comment precedes the wrapper, so the lookup starts there. Only
+        `/**` blocks are documentation; a `/*` block or a `//` line is not.
+        """
+        declaration = self._doc_attachment_node(node, ("export_statement",))
+        return self._adjacent_doc_comment(declaration, ("comment",), ("/**",), ("/**/",))
+
     def _extract_function_component(
         self, node: Any, source_lines: List[str], file_path: Path, parent_component: Optional[str]
     ) -> Optional[Component]:

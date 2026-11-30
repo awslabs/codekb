@@ -420,3 +420,16 @@ class GoParser(BaseLanguageParser):
             )
         except Exception:
             return None
+
+    def _extract_documentation(self, node: Any) -> Optional[str]:
+        """Return the `//` lines that document a declaration.
+
+        tree-sitter-go records each line comment as a sibling `comment` node.
+        A `type`, `const` or `var` component is a spec inside its declaration
+        group, and the Go doc comment precedes the group, so the lookup starts
+        at the group. `/* */` is not the doc-comment form here.
+        """
+        declaration = self._doc_attachment_node(
+            node, ("type_declaration", "const_declaration", "var_declaration")
+        )
+        return self._adjacent_doc_comment(declaration, ("comment",), ("//",))
