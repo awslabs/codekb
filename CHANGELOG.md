@@ -51,6 +51,10 @@ infrastructure together.
   Companion members now carry the companion's name in the id
   (`Order.Companion.create`, or `Shop.Factory.open` for a named companion), and
   calls such as `Order.empty()` still resolve. V2 spaces only.
+- Kotlin interfaces and enum classes were indexed as classes, so
+  `list_components(component_type="interface")` found no Kotlin interface and
+  `component_type="class"` returned them too. They now get the `interface` and
+  `enum` types, as Java ones do. Ids are unchanged.
 - Summarization retry and batch-packing edge cases, including identical
   oversized prompts being re-sent.
 

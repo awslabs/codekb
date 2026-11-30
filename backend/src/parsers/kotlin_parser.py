@@ -385,8 +385,10 @@ class KotlinParser(BaseLanguageParser):
 
     def _determine_class_type(self, node: Any) -> ComponentType:
         """Determine component type based on node type."""
-        if node.type == "interface_declaration":
+        # tree-sitter-kotlin parses `interface` and `enum class` as class_declaration;
+        # the keyword child or the enum body tells them apart.
+        if any(child.type == "interface" for child in node.children):
             return ComponentType.INTERFACE
-        elif node.type == "object_declaration":
-            return ComponentType.CLASS  # Kotlin objects are singleton classes
+        if any(child.type == "enum_class_body" for child in node.children):
+            return ComponentType.ENUM
         return ComponentType.CLASS
