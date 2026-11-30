@@ -53,6 +53,11 @@ infrastructure together.
   calls such as `Order.empty()` still resolve. V2 spaces only.
 - Summarization retry and batch-packing edge cases, including identical
   oversized prompts being re-sent.
+- TypeScript and JavaScript `this.method()` calls had no call-graph edge at
+  all. A call now resolves on the caller's own class, then on the base classes
+  it extends in the repository; a base class outside it ends the chain. A bare
+  call to a parameter also no longer links to a closure of the same name in
+  another function.
 
 ## [1.1.0] - 2026-11-27
 

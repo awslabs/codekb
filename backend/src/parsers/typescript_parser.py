@@ -56,6 +56,14 @@ class TypeScriptParser(BaseLanguageParser):
                 )
                 if component:
                     components.append(component)
+                # Everything the function body defines is local to it, so the
+                # function is the parent of a nested function — as the
+                # JavaScript parser records it. Without that, a local such as
+                # the arrow in `const cb = () => 1` is indexed at module level
+                # and a bare `cb()` elsewhere binds to it.
+                for child in node.children:
+                    extract_from_node(child, component.id if component else parent_component)
+                return
 
             elif node.type in ["class_declaration", "interface_declaration"]:
                 component = self._extract_class_component(
@@ -67,6 +75,7 @@ class TypeScriptParser(BaseLanguageParser):
                         if child.type == "class_body":
                             for grandchild in child.children:
                                 extract_from_node(grandchild, component.id)
+                return
 
             elif node.type in ["variable_declaration", "lexical_declaration"]:
                 component = self._extract_variable_component(
@@ -75,9 +84,8 @@ class TypeScriptParser(BaseLanguageParser):
                 if component:
                     components.append(component)
 
-            if node.type not in ["class_declaration", "interface_declaration"]:
-                for child in node.children:
-                    extract_from_node(child, parent_component)
+            for child in node.children:
+                extract_from_node(child, parent_component)
 
         extract_from_node(root_node)
         return components
