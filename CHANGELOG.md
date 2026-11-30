@@ -41,6 +41,12 @@ infrastructure together.
   rest. Names are now read from the declaration's `name` field.
 - C# extension-method calls (`value.Slugify()`) were missing from the call
   graph; they now resolve to the extension method's definition.
+- Kotlin calls through a class property, such as the constructor-injected
+  repository `class OwnerController(private val owners: OwnerRepository)`, had
+  no call-graph edge, while the Java field form did. A `val`/`var`
+  primary-constructor parameter is now indexed as a property of its class (V2
+  spaces only), and a call through a constructor property or a class-body
+  property resolves to the method on the property's declared type.
 - Kotlin extension properties were indexed without their receiver type, so
   `val Order.isEligible` got the same id as `fun isEligible` in the same file
   and replaced it, losing the function's source, calls, and description. The id

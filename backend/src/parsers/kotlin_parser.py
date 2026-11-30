@@ -62,6 +62,20 @@ class KotlinParser(BaseLanguageParser):
                 )
                 if component:
                     components.append(component)
+                    # A `val`/`var` primary-constructor parameter is a property
+                    # of the class in Kotlin, and a call through it
+                    # (`owners.findAll()`) needs the component to describe the
+                    # member. V2 only: this adds components to a file, so
+                    # legacy V1 spaces keep their indexing for refresh
+                    # stability.
+                    if self._scheme == IdScheme.V2_PATH:
+                        for child in node.children:
+                            if child.type == "primary_constructor":
+                                components.extend(
+                                    self._extract_constructor_property_components(
+                                        child, source_lines, file_path, component.id
+                                    )
+                                )
                     for child in node.children:
                         if child.type == "class_body":
                             for grandchild in child.children:
@@ -338,6 +352,70 @@ class KotlinParser(BaseLanguageParser):
             )
         except Exception:
             return None
+
+    def _extract_constructor_property_components(
+        self,
+        constructor_node: Any,
+        source_lines: List[str],
+        file_path: Path,
+        parent_component: Optional[str],
+    ) -> List[Component]:
+        """Extract properties declared as ``val``/``var`` primary-constructor
+        parameters.
+
+        In Kotlin `class OwnerController(private val owners: OwnerRepository)`
+        the parameter IS a property of the class, but the declaration sits in
+        the ``primary_constructor`` rather than the ``class_body``, so the
+        class-body walk never reached it. Indexing it like a class-body
+        ``property_declaration`` lets a call through the property
+        (``owners.findAll()``) describe the receiver's type. A parameter
+        without ``val``/``var`` is a plain constructor argument, not a
+        property, and is skipped.
+        """
+        properties: List[Component] = []
+        try:
+            for child in constructor_node.children:
+                if child.type != "class_parameters":
+                    continue
+                for parameter in child.children:
+                    if parameter.type != "class_parameter":
+                        continue
+                    if not any(member.type in ("val", "var") for member in parameter.children):
+                        continue
+                    property_name = next(
+                        (
+                            self._get_node_text(member, source_lines)
+                            for member in parameter.children
+                            if member.type == "identifier"
+                        ),
+                        None,
+                    )
+                    if not property_name:
+                        continue
+                    component_id = self.make_id(file_path, property_name, parent_component)
+                    attributes = ComponentAttributes(
+                        signature=self._extract_signature(parameter, source_lines),
+                        visibility=self._extract_visibility(parameter, source_lines),
+                        line_count=parameter.end_point[0] - parameter.start_point[0] + 1,
+                        is_static=False,
+                        is_final=self._is_val(parameter),
+                    )
+                    properties.append(
+                        self._create_component(
+                            component_id,
+                            ComponentType.CONSTANT
+                            if self._is_val(parameter)
+                            else ComponentType.VARIABLE,
+                            parameter,
+                            file_path,
+                            "kotlin",
+                            attributes,
+                            parent_component,
+                        )
+                    )
+        except Exception:
+            return properties
+        return properties
 
     def _extract_visibility(self, node: Any, source_lines: List[str]) -> Visibility:
         """Extract visibility modifier from node."""
