@@ -121,3 +121,82 @@ def get_php_parameter_names(node: Any, function_start_line: int, get_node_text_f
             return result
 
     return param_names
+
+
+# ── Class hierarchy ─────────────────────────────────────────────────────────
+# `$this->m()`, `self::m()` and `static::m()` are calls on the caller's own
+# object, so the receiver's type is the class that holds the call site. PHP
+# looks the method up on that class, then on the traits it uses (a trait's
+# methods become the class's own), then on its parent classes. Those relations
+# are on the declaration, not on the component, so they are read from the
+# parsed tree here and handed back as plain names for the flow analyzer to
+# resolve against the indexed components.
+
+_PHP_TYPE_NODE_TYPES = frozenset(
+    {"class_declaration", "interface_declaration", "trait_declaration", "enum_declaration"}
+)
+
+_PHP_TYPE_BODY_NODE_TYPES = ("declaration_list", "enum_declaration_list")
+
+
+def _declared_type_name(node: Any, get_node_text_fn) -> Optional[str]:
+    """Return the declared name of a class/interface/trait/enum node."""
+    for child in node.children:
+        if child.type == "name":
+            text = get_node_text_fn(child)
+            return text if text and text != "unknown" else None
+    return None
+
+
+def _referenced_type_names(node: Any, get_node_text_fn) -> List[str]:
+    """Return the type names referenced by an `extends`, `implements` or `use`."""
+    names: List[str] = []
+    for child in node.children:
+        if child.type not in ("name", "qualified_name"):
+            continue
+        text = get_node_text_fn(child)
+        if text and text != "unknown":
+            names.append(text.lstrip("\\"))
+    return names
+
+
+def extract_php_type_hierarchy(
+    root_node: Any, get_node_text_fn
+) -> List[Tuple[str, int, List[str], List[str], List[str]]]:
+    """Return the declared PHP types and the types each one inherits from.
+
+    One record per declaration: ``(name, line, base_classes, interfaces,
+    traits)``. ``line`` is 1-based and matches ``Component.line_number``, so a
+    file that declares several types can have each record attached to its own
+    component. ``base_classes`` are the names of an ``extends`` clause (a
+    class's parent class, or an interface's parent interfaces), ``interfaces``
+    are an ``implements`` clause, and ``traits`` are the ``use`` statements
+    inside the type's body. Names keep their namespace qualifier when written
+    with one; the caller resolves them.
+    """
+    records: List[Tuple[str, int, List[str], List[str], List[str]]] = []
+
+    def visit(node: Any) -> None:
+        if node.type in _PHP_TYPE_NODE_TYPES:
+            name = _declared_type_name(node, get_node_text_fn)
+            if name:
+                base_classes: List[str] = []
+                interfaces: List[str] = []
+                traits: List[str] = []
+                for child in node.children:
+                    if child.type == "base_clause":
+                        base_classes.extend(_referenced_type_names(child, get_node_text_fn))
+                    elif child.type == "class_interface_clause":
+                        interfaces.extend(_referenced_type_names(child, get_node_text_fn))
+                    elif child.type in _PHP_TYPE_BODY_NODE_TYPES:
+                        for member in child.children:
+                            if member.type == "use_declaration":
+                                traits.extend(_referenced_type_names(member, get_node_text_fn))
+                records.append((name, node.start_point[0] + 1, base_classes, interfaces, traits))
+            # PHP has no nested types: the body holds members only.
+            return
+        for child in node.children:
+            visit(child)
+
+    visit(root_node)
+    return records

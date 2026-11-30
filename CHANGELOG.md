@@ -53,6 +53,11 @@ infrastructure together.
   calls such as `Order.empty()` still resolve. V2 spaces only.
 - Summarization retry and batch-packing edge cases, including identical
   oversized prompts being re-sent.
+- PHP `$this->method()`, `self::method()` and `static::method()` calls were
+  linked to whichever class declaring that method name was indexed last, so the
+  target changed with file order and could be an unrelated class or an
+  interface. A call now resolves on the caller's class first, then on its
+  traits, then on its parent classes.
 
 ## [1.1.0] - 2026-11-27
 
