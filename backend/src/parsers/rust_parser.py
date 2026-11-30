@@ -415,6 +415,15 @@ class RustParser(BaseLanguageParser):
                         return True
         return False
 
+    def _extract_documentation(self, node: Any) -> Optional[str]:
+        """Return the `///` or `//!` lines that document a declaration.
+
+        tree-sitter-rust records each line comment as a sibling `line_comment`
+        node, so a doc comment sits outside the declaration's lines. `////` is
+        an ordinary comment, not a doc comment.
+        """
+        return self._adjacent_doc_comment(node, ("line_comment",), ("///", "//!"), ("////",))
+
     def _extract_signature(self, node: Any, source_lines: List[str]) -> str:
         """Extract function/type signature (first line, capped at 200 chars)."""
         text = self._get_node_text(node, source_lines)

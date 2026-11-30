@@ -22,6 +22,12 @@ infrastructure together.
   `incomplete_coverage` when an eligible function or method is left without a
   generated description, instead of completing with silent gaps. Coverage (N/N)
   is surfaced on the pipeline status.
+- Doc comments and docstrings are indexed as component documentation for Java,
+  Kotlin, Python, TypeScript, JavaScript, C#, Rust and Go (Dart already had
+  them), and summarization receives them beside the source. This feeds the
+  business relevance score, the component catalog descriptions and the
+  repository business-context inventory, which previously saw `None` outside
+  Dart.
 
 ### Changed
 

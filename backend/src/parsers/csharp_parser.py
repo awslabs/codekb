@@ -710,6 +710,15 @@ class CSharpParser(BaseLanguageParser):
         first_param = next((c for c in param_list.children if c.type == "parameter"), None)
         return first_param is not None and self._has_modifier(first_param, "this")
 
+    def _extract_documentation(self, node: Any) -> Optional[str]:
+        """Return the `///` lines that document a declaration.
+
+        tree-sitter-c-sharp records comments as sibling `comment` nodes, one per
+        line, so the XML documentation sits outside the declaration's lines.
+        Only `///` lines are documentation; a `//` line is not.
+        """
+        return self._adjacent_doc_comment(node, ("comment",), ("///",))
+
     def _extract_signature(self, node: Any, source_lines: List[str]) -> str:
         """Extract method/class signature (first line, capped at 200 chars)."""
         text = self._get_node_text(node, source_lines)

@@ -23,9 +23,12 @@ in COMPLETE units:
 Each call is rendered as a JSON array of call-graph objects (one per entry
 point packed into the call). Every object is ``{"root": <id>, "functions":
 [<node>, ...]}`` and every node is ``{"id", "type", "status", "calls": [...],
-and either "source" or "cached_description"}``. Repository source rides inside
-the ``source`` JSON string (escaped), which is also the injection boundary —
-a forged control token in the code cannot break out of the string.
+"documentation": <doc comment>, and either "source" or
+"cached_description"}``. Repository source rides inside the ``source`` JSON
+string (escaped), which is also the injection boundary — a forged control token
+in the code cannot break out of the string. ``documentation`` is the component's
+doc comment or docstring, omitted when it has none and capped like the other
+readers of the field cap it.
 
 Two invariants hold for every call it emits:
 
@@ -52,7 +55,8 @@ from typing import Callable, Dict, List, NamedTuple, Optional
 
 # (component_id, depth_limit) -> call-graph-with-source node dict, or None.
 # The node dict shape matches FlowAnalyzer.build_call_graph_with_source:
-#   {"id": str, "type": str, "source": str, "calls": [<node>, ...]}
+#   {"id": str, "type": str, "source": str, "documentation": str|None,
+#    "calls": [<node>, ...]}
 GraphFetcher = Callable[[str, int], Optional[dict]]
 
 _SUMMARIZABLE = ("function", "method")
@@ -70,6 +74,12 @@ FIELD_STATUS = "status"
 FIELD_CALLS = "calls"
 FIELD_SOURCE = "source"
 FIELD_CACHED = "cached_description"
+FIELD_DOCUMENTATION = "documentation"
+
+# The business-context inventories already cap a doc comment at 240 characters
+# (160 for named values); the summarizer reads the same field, so it caps it at
+# the larger of the two rather than letting a long comment eat the word budget.
+DOCUMENTATION_CHAR_LIMIT = 240
 
 STATUS_SOURCE = "SOURCE"              # new code to analyze and describe
 STATUS_SIGNATURE = "SIGNATURE"        # signature-only context, not described
@@ -96,6 +106,10 @@ class _Node(NamedTuple):
     status: str
     calls: List[str]
     body: str
+    # The component's doc comment or docstring. Carried only on SOURCE nodes:
+    # a cached description already says what the function does, and a signature
+    # is context-only, so neither needs its doc comment in the prompt.
+    documentation: Optional[str] = None
 
 
 @dataclass
@@ -342,7 +356,16 @@ class SummarizationPacker:
             return
 
         # Full SOURCE: a function we will ask the model to describe.
-        nodes.append(_Node(fid, ntype, STATUS_SOURCE, child_ids, node["source"]))
+        nodes.append(
+            _Node(
+                fid,
+                ntype,
+                STATUS_SOURCE,
+                child_ids,
+                node["source"],
+                node.get("documentation"),
+            )
+        )
         if ntype in _SUMMARIZABLE:
             source_ids.append(fid)
         for child in node.get("calls", []):
@@ -356,11 +379,14 @@ class SummarizationPacker:
         more of these in a JSON array to form a call's data block. ``body`` goes
         under ``cached_description`` for a cached node and ``source`` otherwise
         (SOURCE code or the one-line SIGNATURE) — ``status`` is the discriminator.
+        A node with documentation carries it, capped, under ``documentation``.
         """
         funcs: List[dict] = []
         for n in nodes:
             obj = {FIELD_ID: n.id, FIELD_TYPE: n.type, FIELD_STATUS: n.status, FIELD_CALLS: n.calls}
             obj[FIELD_CACHED if n.status == STATUS_CACHED else FIELD_SOURCE] = n.body
+            if n.documentation:
+                obj[FIELD_DOCUMENTATION] = n.documentation[:DOCUMENTATION_CHAR_LIMIT]
             funcs.append(obj)
         return json.dumps({FIELD_ROOT: root_id, FIELD_FUNCTIONS: funcs}, ensure_ascii=False)
 
@@ -379,15 +405,22 @@ class SummarizationPacker:
         fid = graph["id"]
         ntype = graph.get("type")
         original = graph["source"]
+        documentation = graph.get("documentation")
         # The floor always drops the call tree; so any direct callees are lost.
         tree_truncated = bool(graph.get("calls"))
         marker = "\n[... source truncated to fit the model context window ...]"
 
         def wrapped(src: str) -> str:
-            obj = {FIELD_ROOT: fid, FIELD_FUNCTIONS: [
-                {FIELD_ID: fid, FIELD_TYPE: ntype, FIELD_STATUS: STATUS_SOURCE,
-                 FIELD_CALLS: [], FIELD_SOURCE: src}
-            ]}
+            function_obj = {
+                FIELD_ID: fid,
+                FIELD_TYPE: ntype,
+                FIELD_STATUS: STATUS_SOURCE,
+                FIELD_CALLS: [],
+                FIELD_SOURCE: src,
+            }
+            if documentation:
+                function_obj[FIELD_DOCUMENTATION] = documentation[:DOCUMENTATION_CHAR_LIMIT]
+            obj = {FIELD_ROOT: fid, FIELD_FUNCTIONS: [function_obj]}
             return self._wrap([json.dumps(obj, ensure_ascii=False)])
 
         source = original

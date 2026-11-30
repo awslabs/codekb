@@ -3,7 +3,7 @@ Base parser interface for language-specific parsing logic.
 """
 
 from abc import ABC, abstractmethod
-from typing import List, Optional, Any
+from typing import List, Optional, Any, Tuple
 from pathlib import Path
 
 from ..core.models import (
@@ -159,6 +159,77 @@ class BaseLanguageParser(ABC):
         except Exception:
             return "unknown"
 
+    def _extract_documentation(self, node: Any) -> Optional[str]:
+        """Return the documentation the grammar associates with a declaration.
+
+        A doc comment precedes a declaration in most grammars, so it is a
+        sibling node and lies outside the component's lines; a Python docstring
+        is the first statement of the declaration's body. The default is None:
+        a parser whose grammar records neither overrides nothing. An override
+        must read the documentation without widening the node's line range —
+        ids, content hashes and line links are keyed off the declaration alone.
+        """
+        return None
+
+    @staticmethod
+    def _doc_attachment_node(node: Any, wrapper_types: Tuple[str, ...]) -> Any:
+        """Climb through nodes that wrap the declaration a comment precedes.
+
+        Some grammars put the declaration inside a statement node — `export
+        function f` is an `export_statement` over a `function_declaration` — or
+        extract a spec from its declaration group. The doc comment then precedes
+        the wrapper, not the extracted node, so the lookup starts there.
+        """
+        current = node
+        while current.parent is not None and current.parent.type in wrapper_types:
+            current = current.parent
+        return current
+
+    @staticmethod
+    def _last_text_row(node: Any, text: str) -> int:
+        """Return the row of a node's last character that is not a line end.
+
+        tree-sitter-rust includes the newline in a `line_comment` span, so its
+        `end_point` row is the line after the comment. Adjacency is about the
+        written lines, not the span.
+        """
+        row = int(node.end_point[0])
+        return row - 1 if text.endswith("\n") else row
+
+    def _adjacent_doc_comment(
+        self,
+        node: Any,
+        comment_types: Tuple[str, ...],
+        prefixes: Tuple[str, ...],
+        excluded_prefixes: Tuple[str, ...] = (),
+    ) -> Optional[str]:
+        """Join the doc-comment siblings directly above a declaration.
+
+        Walks back through comment siblings of the given types while each one
+        starts with an allowed marker and ends on the line immediately above the
+        next node. A blank line breaks the chain — a comment separated from the
+        declaration is not its documentation — and a comment with another marker
+        (`//` where only `/**` counts) stops it. The text is the source text as
+        written, one comment per line; nothing is stripped but the line end the
+        grammar may include in a line-comment span.
+        """
+        parts: List[str] = []
+        expected_row = int(node.start_point[0]) - 1
+        sibling = node.prev_sibling
+        while sibling is not None and sibling.type in comment_types:
+            text = self._get_node_text(sibling)
+            stripped = text.rstrip("\n")
+            if not stripped.startswith(prefixes):
+                break
+            if excluded_prefixes and stripped.startswith(excluded_prefixes):
+                break
+            if self._last_text_row(sibling, text) != expected_row:
+                break
+            parts.insert(0, stripped)
+            expected_row = int(sibling.start_point[0]) - 1
+            sibling = sibling.prev_sibling
+        return "\n".join(parts) if parts else None
+
     def _create_component(
         self,
         component_id: str,
@@ -170,6 +241,11 @@ class BaseLanguageParser(ABC):
         parent_component: Optional[str] = None,
     ) -> Component:
         """Create component with common fields."""
+        # The doc comment of a declaration is a sibling, not part of the
+        # declaration, so it never moves line_number/end_line_number. A parser
+        # that already resolved its documentation (Dart) keeps it.
+        if attributes.documentation is None:
+            attributes.documentation = self._extract_documentation(node)
         return Component(
             id=component_id,
             type=component_type,

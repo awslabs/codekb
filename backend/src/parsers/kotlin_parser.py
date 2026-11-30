@@ -375,6 +375,15 @@ class KotlinParser(BaseLanguageParser):
                 return True
         return False
 
+    def _extract_documentation(self, node: Any) -> Optional[str]:
+        """Return the KDoc block comment that documents a declaration.
+
+        tree-sitter-kotlin records comments as sibling `block_comment` nodes, so
+        a KDoc lies outside the declaration's lines. Only `/**` blocks are
+        documentation; a `/*` block or a `//` line is not.
+        """
+        return self._adjacent_doc_comment(node, ("block_comment",), ("/**",), ("/**/",))
+
     def _extract_signature(self, node: Any, source_lines: List[str]) -> str:
         """Extract function/class signature."""
         text = self._get_node_text(node, source_lines)
