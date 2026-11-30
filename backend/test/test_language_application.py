@@ -14,10 +14,11 @@ from src.core.language_directive import (
 from src.service.codekb_service import CodeKBService, SpaceNotFoundError
 from src.vector import space_overview_generator as sog
 from src.vector.space_overview_generator import SpaceOverviewGenerator
-from src.vector.topdown_summarizer import TopDownSummarizer
+from src.vector.topdown_summarizer import _DESCRIPTION_PROMPT, _OUTCOME_OK, TopDownSummarizer
 from test.bedrock_fakes import CapturingBedrockClient, anthropic_body
 
 JA_LINE = "Write the output in Japanese."
+JA_DESCRIPTION_LINE = "Write each description value in Japanese; keep all JSON keys exactly as given."
 _LOGGER = "src.core.language_directive"
 
 
@@ -133,21 +134,33 @@ def _description_prompt(directive):
     s = TopDownSummarizer("/tmp/project", "space", codekb_service=_NoSvc(), **kwargs)
     s._bedrock_client = CapturingBedrockClient(anthropic_body('{"space::f": "desc"}'))
     with patch.object(s, "_call_bedrock", wraps=s._call_bedrock) as spy:
-        assert s._generate_descriptions("graph data") == {"space::f": "desc"}
+        assert s._generate_descriptions("graph data") == ({"space::f": "desc"}, _OUTCOME_OK)
     return spy.call_args.args[0]
+
+
+def test_ja_description_instruction_keeps_json_keys():
+    assert resolve_language_directive("ja").description_instruction_line() == JA_DESCRIPTION_LINE
+    assert resolve_language_directive("en").description_instruction_line() == ""
 
 
 def test_summarizer_prompt_ends_with_instruction_for_ja():
     prompt = _description_prompt(resolve_language_directive("ja"))
-    assert prompt.endswith("\n\n" + JA_LINE)
-    assert "Return ONLY valid JSON" in prompt
+    assert prompt == _DESCRIPTION_PROMPT + "\n\n" + JA_DESCRIPTION_LINE
 
 
 @pytest.mark.parametrize("directive", [None, resolve_language_directive("en")])
 def test_summarizer_prompt_unchanged_for_default(directive):
-    prompt = _description_prompt(directive)
-    assert prompt.endswith("Start your response with { and end with }")
-    assert "Write the output in" not in prompt
+    assert _description_prompt(directive) == _DESCRIPTION_PROMPT
+
+
+def test_summarizer_word_budget_reserves_language_instruction():
+    def budget(directive):
+        s = TopDownSummarizer("/tmp/project", "space", codekb_service=_NoSvc(), language_directive=directive)
+        return s._word_budget_from_tokens(10000)
+
+    assert budget(resolve_language_directive("en")) - budget(resolve_language_directive("ja")) == len(
+        JA_DESCRIPTION_LINE.split()
+    )
 
 
 # ── Machine-matched prompts stay language-free ───────────────────────────

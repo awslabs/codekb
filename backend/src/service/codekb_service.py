@@ -1144,13 +1144,13 @@ class CodeKBService:
                     "was left intact. Nothing was removed. Try again once the vector "
                     "store is reachable."
                 )
-                # Write FAILED status
+                # Keep ownership and provenance so the caller can inspect and retry.
                 self._write_status(space_id, {
+                    **(status_data or {}),
                     "space_id": space_id,
                     "status": "FAILED",
                     "error": error_msg,
                     "updated_at": now,
-                    **({"space_name": status_data.get("space_name")} if status_data and status_data.get("space_name") else {}),
                 })
                 raise ServiceError(error_msg) from e
 
@@ -1214,11 +1214,11 @@ class CodeKBService:
                     "finish."
                 )
                 self._write_status(space_id, {
+                    **(status_data or {}),
                     "space_id": space_id,
                     "status": "FAILED",
                     "error": error_msg,
                     "updated_at": now,
-                    **({"space_name": status_data.get("space_name")} if status_data and status_data.get("space_name") else {}),
                 })
                 raise ServiceError(error_msg) from e
 
@@ -1256,11 +1256,11 @@ class CodeKBService:
             logger.error(f"Unexpected error deleting space '{space_id}': {e}", exc_info=True)
             error_msg = f"Unexpected error during deletion: {str(e)}"
             self._write_status(space_id, {
+                **(status_data or {}),
                 "space_id": space_id,
                 "status": "FAILED",
                 "error": error_msg,
                 "updated_at": now,
-                **({"space_name": status_data.get("space_name")} if status_data and status_data.get("space_name") else {}),
             })
             raise ServiceError(error_msg) from e
 
@@ -2032,7 +2032,10 @@ class CodeKBService:
                     "SUMMARIZING",
                     "summarize",
                     "failed",
-                    extra={"summarize_remedy": remedy},
+                    extra={
+                        "summarize_remedy": remedy,
+                        "summarize_coverage": summary_stats.get("coverage"),
+                    },
                 )
                 logger.warning(
                     f"[worker] Summarization stopped early for {space_id}: "
@@ -2044,7 +2047,10 @@ class CodeKBService:
                     "SUMMARIZING",
                     "summarize",
                     "completed",
-                    extra={"vector_count": summary_stats["total_analyzed"]},
+                    extra={
+                        "vector_count": summary_stats["total_analyzed"],
+                        "summarize_coverage": summary_stats.get("coverage"),
+                    },
                 )
                 logger.info(
                     f"[worker] Summarization complete: "
@@ -2919,6 +2925,7 @@ class CodeKBService:
             self._write_status(
                 space_id,
                 {
+                    **existing_status,
                     "space_id": space_id,
                     "status": "FAILED",
                     "source_type": "upload",
@@ -3265,6 +3272,27 @@ class CodeKBService:
             logger.warning(f"Failed to fetch vector description for '{component_id}': {e}")
             return None
 
+    def get_vector_descriptions(
+        self, space_id: str, component_ids: list[str]
+    ) -> dict[str, str]:
+        """Fetch AI-generated descriptions from the vector store for many components.
+
+        Batched counterpart of get_vector_description, for callers that resolve a
+        list (search / list). Returns ``{component_id: description}`` for ids that
+        have a stored description; ids without one are omitted. Returns ``{}`` on
+        error so the caller degrades to the catalog heuristic.
+        """
+        if not component_ids:
+            return {}
+        try:
+            from ..vector.s3_vectors_client import S3VectorsClient
+
+            client = S3VectorsClient()
+            return client.get_descriptions(component_ids)
+        except Exception as e:
+            logger.warning(f"Failed to fetch vector descriptions for '{space_id}': {e}")
+            return {}
+
     def _component_relevance_metadata(self, space_id: str, component_id: str) -> dict[str, Any]:
         """Return persisted business relevance metadata for a component."""
         try:
@@ -3366,14 +3394,27 @@ class CodeKBService:
         self, space_id: str, component_id: str, depth: int
     ) -> dict[str, Any] | None:
         """Build call graph with full source code for a component."""
+        return self.get_call_graph_with_source_diagnosed(space_id, component_id, depth)[0]
+
+    def get_call_graph_with_source_diagnosed(
+        self, space_id: str, component_id: str, depth: int
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """Like ``get_call_graph_with_source`` but also returns WHY a build failed.
+
+        Returns ``(graph, None)`` on success, or ``(None, reason)`` where ``reason``
+        names the exact condition — component not in the catalog, a non-callable
+        type, or the source tree being evicted mid-build. The reason is captured
+        here, at build time, so a caller's warning reflects the actual cause even
+        when a transient eviction has since resolved.
+        """
         ctx = self._load_context(space_id)
         comp = ctx.catalog.find_component(component_id)
         if not comp:
-            return None
+            return None, "component id not found in the catalog"
         from ..core.models import ComponentType
 
         if comp.type not in [ComponentType.FUNCTION, ComponentType.METHOD]:
-            return None
+            return None, f"component type '{comp.type.value}' is not a function or method"
 
         # Hydrate before the flow analyzer reads the files with raw open() calls; a
         # recycled container starts with an empty cache.
@@ -3391,13 +3432,13 @@ class CodeKBService:
                 component_id, depth, source_root
             )
             if source_root.is_dir():
-                return result
+                return result, None
             if attempt == 1:
                 logger.info(
                     f"Source tree for '{space_id}' vanished while building a call graph "
                     f"(evicted under disk pressure); re-hydrating and rebuilding once"
                 )
-        return None
+        return None, "source tree evicted from the disk cache during the build (disk pressure)"
 
     # ── summarizer support ──────────────────────────────────────────────
 

@@ -64,6 +64,20 @@ class LanguageDirective:
             return ""
         return f"Write the output in {self.prompt_language_name}."
 
+    def description_instruction_line(self) -> str:
+        """Return the instruction line for the JSON description prompt.
+
+        Scoped to the description values: the keys are function IDs that must
+        match the catalog exactly, so they must not be translated. Empty string
+        when no instruction is required.
+        """
+        if not self.instruction_required:
+            return ""
+        return (
+            f"Write each description value in {self.prompt_language_name}; "
+            "keep all JSON keys exactly as given."
+        )
+
 
 def resolve_language_directive(
     language_code: str | None,
