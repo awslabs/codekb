@@ -53,6 +53,10 @@ infrastructure together.
   calls such as `Order.empty()` still resolve. V2 spaces only.
 - Summarization retry and batch-packing edge cases, including identical
   oversized prompts being re-sent.
+- Java and Kotlin signatures now come from the declaration head without its
+  annotations, so overloads hash their own parameter lists instead of a shared
+  `@Transactional` line. An id no longer moves when another overload is
+  inserted above it. V2 spaces only.
 
 ## [1.1.0] - 2026-11-27
 

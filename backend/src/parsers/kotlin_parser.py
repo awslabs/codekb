@@ -375,13 +375,59 @@ class KotlinParser(BaseLanguageParser):
                 return True
         return False
 
+    # Declarations end at their body (or initializer/getter/setter); the
+    # signature stops before it.
+    _SIGNATURE_STOP_TYPES = frozenset(
+        {
+            "function_body",
+            "class_body",
+            "enum_class_body",
+            "property_delegate",
+            "getter",
+            "setter",
+            "=",
+            ";",
+        }
+    )
+
     def _extract_signature(self, node: Any, source_lines: List[str]) -> str:
-        """Extract function/class signature."""
+        """Extract function/class signature.
+
+        V2 only: build it from the declaration head without the annotations —
+        the modifiers, type parameters, receiver, name and parameter list, up
+        to the body. tree-sitter-kotlin puts annotations in `modifiers`, so
+        the first line was often only `@Transactional`; overloads then hashed
+        the same text and got ids from their declaration order.
+
+        V1 keeps the first line: its text is unchanged, so refreshed legacy
+        spaces keep the ids they were persisted under.
+        """
+        if self._scheme == IdScheme.V2_PATH:
+            head = self._head_signature(node, source_lines)
+            if head:
+                return head
         text = self._get_node_text(node, source_lines)
         lines = text.split("\n")
         if len(lines) > 1:
             return lines[0][:200]
         return text[:200]
+
+    def _head_signature(self, node: Any, source_lines: List[str]) -> Optional[str]:
+        """Build the signature from the declaration head, without annotations."""
+        parts: List[tuple[str, str]] = []
+        for child in node.children:
+            if child.type in self._SIGNATURE_STOP_TYPES:
+                break
+            if child.type == "modifiers":
+                # Annotations are modifiers in this grammar; the signature is
+                # the declaration without them (`fun add(sku: String)`).
+                for modifier in child.children:
+                    if modifier.type == "annotation":
+                        continue
+                    parts.append((modifier.type, self._get_node_text(modifier, source_lines)))
+                continue
+            parts.append((child.type, self._get_node_text(child, source_lines)))
+        return self._signature_from_parts(parts)
 
     def _determine_class_type(self, node: Any) -> ComponentType:
         """Determine component type based on node type."""
