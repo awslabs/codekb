@@ -53,6 +53,13 @@ infrastructure together.
   calls such as `Order.empty()` still resolve. V2 spaces only.
 - Summarization retry and batch-packing edge cases, including identical
   oversized prompts being re-sent.
+- A bare call inside a class method (`validate()`) bound to the first component
+  with that name in indexing order, which could be a member of an unrelated
+  class in the same file — or, in Ruby, in any file, making the edge depend on
+  file order. It now resolves through the caller's class and its supertypes,
+  including Ruby's included modules, and only links a file-scope function when
+  the class and its supertypes do not define the name. Ruby was not reading
+  members for bare calls at all.
 
 ## [1.1.0] - 2026-11-27
 

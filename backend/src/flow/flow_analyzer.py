@@ -27,6 +27,7 @@ from .java_flow_support import (
     get_java_parameter_names,
     extract_java_field_types,
 )
+from .class_hierarchy import extract_type_hierarchy
 from .go_flow_support import (
     extract_go_parameter_types,
     extract_go_assignment_type,
@@ -74,7 +75,17 @@ from .typescript_flow_support import extract_typescript_field_types
 logger = get_logger(__name__)
 
 # Languages where an unqualified call inside a class can name another member of it.
-_BARE_CALLS_REACH_MEMBERS = frozenset({"java", "csharp", "cpp", "kotlin", "dart", "c"})
+# Ruby belongs here too: a bare name inside a method reaches the class's own
+# methods (and the modules it includes) before anything else.
+_BARE_CALLS_REACH_MEMBERS = frozenset({"java", "csharp", "cpp", "kotlin", "dart", "c", "ruby"})
+
+# Component types that can declare methods and inherit them from a supertype.
+_CLASS_LIKE_TYPES = frozenset(
+    {ComponentType.CLASS, ComponentType.INTERFACE, ComponentType.MODULE, ComponentType.ENUM}
+)
+
+# Languages whose type declarations name their supertypes in the syntax tree.
+_TYPES_WITH_INHERITANCE = frozenset({"java", "csharp", "cpp", "kotlin", "dart", "ruby"})
 
 
 class FlowAnalyzer(IFlowAnalyzer):
@@ -111,6 +122,18 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._ids_by_file_and_name: Dict[Tuple[Path, str], List[Tuple[str, Optional[str]]]] = (
             defaultdict(list)
         )
+        # Bare-call resolution: the methods each class declares, the classes
+        # themselves, and the supertypes each class names in its file. A bare
+        # call is looked up in its own class chain before the first-wins
+        # simple-name lookup, which can point at an unrelated class.
+        self._callable_ids: Set[str] = set()
+        self._constructor_ids: Set[str] = set()
+        self._methods_by_parent: Dict[str, Dict[str, str]] = {}
+        self._class_ids: Set[str] = set()
+        self._class_ids_by_simple_name: Dict[str, List[str]] = defaultdict(list)
+        self._class_ids_by_file_and_name: Dict[Tuple[Path, str], List[str]] = defaultdict(list)
+        self._base_names_by_class: Dict[str, List[str]] = {}
+        self._class_chain_cache: Dict[str, Tuple[str, ...]] = {}
         self._depth_cache: Optional[Dict[str, Any]] = None  # Cache for call graph depths
 
     def build_call_graph(
@@ -394,6 +417,16 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._typed_method_lookup = {}
         self._file_and_parent_by_id = {}
         self._ids_by_file_and_name = defaultdict(list)
+        self._callable_ids = set()
+        self._constructor_ids = set()
+        self._methods_by_parent = {}
+        self._class_ids = set()
+        self._class_ids_by_simple_name = defaultdict(list)
+        self._class_ids_by_file_and_name = defaultdict(list)
+        self._base_names_by_class = {}
+        self._class_chain_cache = {}
+        # Classes, so their declared supertypes can be read once the pass is done.
+        class_components: List[Component] = []
         # C# extension methods indexed by their bare name. An instance-style call
         # `receiver.Method()` binds to one of these by name alone, since the
         # method lives on an unrelated static class, not the receiver's type.
@@ -410,13 +443,30 @@ class FlowAnalyzer(IFlowAnalyzer):
                 comp.language,
             )
             if comp.type in (ComponentType.FUNCTION, ComponentType.METHOD):
+                self._callable_ids.add(comp.id)
                 self._ids_by_file_and_name[(comp.file_path, simple_name)].append(
                     (comp.id, comp.parent_component)
                 )
+                # The same methods, keyed by the exact class that declares them,
+                # so a bare call can find an inherited method in another file.
+                # First-wins per class, matching every other name index here.
+                if comp.parent_component:
+                    self._methods_by_parent.setdefault(comp.parent_component, {}).setdefault(
+                        simple_name, comp.id
+                    )
                 # First-wins on an ambiguous extension-method name, matching the
                 # bare-name lookup's own policy.
                 if comp.attributes.is_extension:
                     self._extension_methods_by_name.setdefault(simple_name, comp.id)
+
+            if comp.type == ComponentType.CONSTRUCTOR:
+                self._constructor_ids.add(comp.id)
+
+            if comp.type in _CLASS_LIKE_TYPES:
+                class_components.append(comp)
+                self._class_ids.add(comp.id)
+                self._class_ids_by_simple_name[simple_name].append(comp.id)
+                self._class_ids_by_file_and_name[(comp.file_path, simple_name)].append(comp.id)
 
             # Preserve the existing first-component-wins behavior for an
             # ambiguous unqualified simple name.
@@ -463,6 +513,8 @@ class FlowAnalyzer(IFlowAnalyzer):
                             f"{class_suffix}.{simple_name}", comp.id
                         )
 
+        self._build_class_hierarchy(class_components)
+
         # Note: a `receiver.method` call whose receiver TYPE is unknown is left
         # unresolved on purpose. We used to alias `<var>.<method>` to a class
         # whose name merely matched the variable's name case-insensitively (a
@@ -475,6 +527,96 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._build_scoped_lookup(component_lookup, components)
 
         return component_lookup
+
+    def _build_class_hierarchy(self, class_components: List[Component]) -> None:
+        """Read each class's declared supertypes from its file's syntax tree.
+
+        The parsers keep supertypes out of the component, so the relation is
+        read here, once per file, from the node that spells it. A file that
+        cannot be parsed leaves its classes with no known supertypes; the call
+        graph then behaves as if the chain ended there, which is the
+        conservative answer.
+        """
+        components_by_file: Dict[Tuple[Path, str], List[Component]] = defaultdict(list)
+        for comp in class_components:
+            if comp.language in _TYPES_WITH_INHERITANCE:
+                components_by_file[(comp.file_path, comp.language)].append(comp)
+
+        for (file_path, language), components in components_by_file.items():
+            try:
+                syntax_tree = self._get_cached_syntax_tree(components[0])
+                records = extract_type_hierarchy(language, syntax_tree, self._get_node_text_simple)
+            except Exception as exc:
+                logger.debug(f"Failed to read the class hierarchy of {file_path}: {exc}")
+                continue
+
+            # A declaration and its component share the parser's start line, so
+            # the position pairs them even when a file declares two inner types
+            # with the same simple name.
+            bases_by_position = {(name, line): bases for name, line, bases in records}
+            bases_by_name: Dict[str, List[str]] = {}
+            for name, _line, bases in records:
+                bases_by_name.setdefault(name, bases)
+
+            for comp in components:
+                simple_name = comp.get_simple_name()
+                bases = bases_by_position.get((simple_name, comp.line_number))
+                if bases is None:
+                    bases = bases_by_name.get(simple_name)
+                if bases:
+                    self._base_names_by_class[comp.id] = bases
+
+    def _resolve_declared_supertype(self, base_name: str, from_file: Path) -> Optional[str]:
+        """The class component a supertype name refers to, or None.
+
+        A name declared in the same file wins. Otherwise only a name that one
+        class in the repository uses is resolved: two classes that share a
+        simple name are told apart by a package or import the call graph does
+        not model, and guessing would make the edge depend on file order.
+        """
+        same_file = self._class_ids_by_file_and_name.get((from_file, base_name))
+        if same_file:
+            return same_file[0]
+        candidates = self._class_ids_by_simple_name.get(base_name, ())
+        if len(candidates) == 1:
+            return candidates[0]
+        return None
+
+    def _class_chain(self, class_id: str) -> Tuple[str, ...]:
+        """The class and its supertypes, in lookup order, stopping outside the repository."""
+        cached = self._class_chain_cache.get(class_id)
+        if cached is not None:
+            return cached
+
+        chain: List[str] = []
+        seen: Set[str] = set()
+
+        def visit(current: str) -> None:
+            if current in seen:
+                return
+            seen.add(current)
+            chain.append(current)
+            current_file = self._file_and_parent_by_id.get(current, (None, None, ""))[0]
+            if current_file is None:
+                return
+            for base_name in self._base_names_by_class.get(current, ()):
+                base_id = self._resolve_declared_supertype(base_name, current_file)
+                if base_id is not None:
+                    visit(base_id)
+
+        visit(class_id)
+        self._class_chain_cache[class_id] = tuple(chain)
+        return self._class_chain_cache[class_id]
+
+    def _member_of_class_chain(
+        self, call_name: str, class_id: str, caller_component: str
+    ) -> Optional[str]:
+        """The method a bare call in ``class_id`` reaches, own class first."""
+        for current in self._class_chain(class_id):
+            target = self._methods_by_parent.get(current, {}).get(call_name)
+            if target is not None and target != caller_component:
+                return target
+        return None
 
     def _process_file_components(
         self,
@@ -606,8 +748,50 @@ class FlowAnalyzer(IFlowAnalyzer):
         # Fall back to regular resolution
         target = component_lookup.get(call_name)
         caller = self._file_and_parent_by_id.get(caller_component)
+        if caller is None:
+            return target
+
+        caller_file, caller_parent, language = caller
+
+        # A bare call in a class method names that class's own member or a method
+        # of one of its supertypes first. Without this, the first component with
+        # the name in indexing order wins, and a same-named method of an
+        # unrelated class in the same file (or, in Ruby, in any file) captures
+        # the call — so the edge depends on file order.
+        if (
+            caller_parent in self._class_ids
+            and "." not in call_name
+            and language in _BARE_CALLS_REACH_MEMBERS
+        ):
+            member = self._member_of_class_chain(call_name, caller_parent, caller_component)
+            if member is not None:
+                return member
+
+            # The class and its supertypes do not define the name. Only a
+            # file-scope function is still reachable: another class's member is
+            # not, and a field or property is never callable.
+            same_file = self._same_file_function(call_name, caller_component, caller)
+            if same_file is not None:
+                return same_file
+            resolved = self._file_and_parent_by_id.get(target) if target else None
+            if target in self._class_ids:
+                # Construction (`Foo.new` in Ruby) resolves to the class itself.
+                return target
+            if resolved is not None and resolved[2] == "dart" and target in self._constructor_ids:
+                # Dart writes construction as a bare `Class()` call.
+                return target
+            # A callable at file or namespace scope is reachable; one whose
+            # parent is a class is not.
+            if (
+                resolved is not None
+                and target in self._callable_ids
+                and resolved[1] not in self._class_ids
+            ):
+                return target
+            return None
+
         resolved = self._file_and_parent_by_id.get(target) if target else None
-        if caller is None or resolved is None or resolved[0] == caller[0]:
+        if resolved is None or resolved[0] == caller_file:
             return target
         # A same-named function in the caller's own file shadows the one elsewhere.
         return self._same_file_function(call_name, caller_component, caller) or target
