@@ -189,6 +189,7 @@ class AnalysisOrchestrator:
             f"entries={len(flow_analyzer._call_graph)}"
         )
         knowledge_base.call_graph = flow_analyzer._call_graph
+        knowledge_base.inheritance_graph = flow_analyzer._inheritance_graph
 
         business_context = RepoBusinessContextExtractor.empty_context("disabled")
         if business_behavior_enabled:
@@ -344,6 +345,27 @@ class AnalysisOrchestrator:
             flow_analyzer._call_graph_built = True
         else:
             flow_analyzer._call_graph = {}
+
+        # Inheritance is a separate structure from the call graph (a subclass is
+        # not a caller), so it is restored separately. Without it a space loaded
+        # from the persisted KB answers `show_dependencies` for a base class with
+        # no subclasses. A KB stored before the field existed carries none, and
+        # the analyzer then behaves exactly as it did for such spaces.
+        inheritance_graph = self._reconstruct_inheritance_graph(
+            getattr(knowledge_base, "inheritance_graph", None) or {}
+        )
+        if inheritance_graph:
+            flow_analyzer._inheritance_graph = inheritance_graph
+            for subclass_id, base_ids in inheritance_graph.items():
+                for base_id in base_ids:
+                    flow_analyzer._reverse_inheritance_graph.setdefault(base_id, []).append(
+                        subclass_id
+                    )
+            # The persisted structure is authoritative for this space; a lazy
+            # rebuild would re-parse source (often unavailable in a container)
+            # and discard the restored edges.
+            flow_analyzer._call_graph_built = True
+
         logger.info(f"[init_context] Flow analyzer rebuilt in {time.perf_counter() - t0:.2f}s")
 
         # Get statistics
@@ -402,4 +424,29 @@ class AnalysisOrchestrator:
             reconstructed[comp_id] = [
                 tuple(call) if isinstance(call, list) else call for call in calls
             ]
+        return reconstructed
+
+    def _reconstruct_inheritance_graph(self, inheritance_data: Dict) -> Dict[str, list[str]]:
+        """Reconstruct the serialized ``{subclass_id: [base_id, ...]}`` map.
+
+        Entries are plain component ids, so a JSON round trip changes nothing.
+        A value stored as a single id rather than a list is accepted, and
+        non-string entries are dropped rather than resolved to a component that
+        cannot be named.
+
+        Args:
+            inheritance_data: Serialized inheritance graph
+
+        Returns:
+            Subclass id -> base ids, empty when nothing usable was stored
+        """
+        reconstructed: Dict[str, list[str]] = {}
+        for subclass_id, base_ids in inheritance_data.items():
+            if isinstance(base_ids, str):
+                base_ids = [base_ids]
+            elif not isinstance(base_ids, (list, tuple)):
+                continue
+            bases = [base_id for base_id in base_ids if isinstance(base_id, str)]
+            if bases:
+                reconstructed[subclass_id] = bases
         return reconstructed
