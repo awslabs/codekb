@@ -17,6 +17,9 @@ infrastructure together.
 
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
+- A GitHub Actions workflow runs the backend tests and `ruff check`, and the
+  frontend build, on every pull request, using the commands in
+  `docs/development.md`.
 
 ## [1.2.0] - 2026-12-01
 
