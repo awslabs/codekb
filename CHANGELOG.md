@@ -53,6 +53,13 @@ infrastructure together.
   calls such as `Order.empty()` still resolve. V2 spaces only.
 - Summarization retry and batch-packing edge cases, including identical
   oversized prompts being re-sent.
+- Python calls in a class body or at module level (`queryset = visible_orders()`,
+  `SETTINGS = load_settings()`) were missing from the call graph, so
+  `show_dependencies` reported no dependents for functions only used that way.
+  The binding already indexed for the assignment (`views.SETTINGS`,
+  `views.OrderView.queryset`) now owns the call. A component that is only the
+  target of calls (a class, such as `TaggedJSONSerializer()`) now reports its
+  dependents too, instead of being dropped for having no calls of its own.
 
 ## [1.1.0] - 2026-11-27
 
