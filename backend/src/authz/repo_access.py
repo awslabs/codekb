@@ -91,6 +91,8 @@ def _map_level(provider_id: str, native_perm: Any) -> str:
         return ladder.gitlab_level(native_perm)
     if provider_id == "bitbucket":
         return ladder.bitbucket_level(native_perm)
+    if provider_id == "azure_devops":
+        return ladder.azure_devops_level(native_perm)
     return ladder.NONE
 
 
@@ -126,19 +128,22 @@ def repo_level(
         raise CredentialExpired(provider_id)
 
     store = GitCredentialStore()
-    # One read for invalid flag + host + token (was two), so a tokenless caller
-    # doesn't pay two S3 round-trips per private space.
+    # One read for invalid flag + host + token + organization (was two), so a
+    # tokenless caller doesn't pay two S3 round-trips per private space.
     try:
-        invalid, saved_host, token = store.get_credential_state(ctx.sub or "", provider_id)
+        invalid, saved_host, token, saved_org = store.get_credential_state(
+            ctx.sub or "", provider_id
+        )
     except StorageError as e:
         raise AuthorizationUnavailable(provider=provider_id) from e
     if invalid:
         ctx.expired_providers.add(provider_id)
         _log_level(provider_id, "expired", "miss")
         raise CredentialExpired(provider_id)
-    # Only use the token if it was saved for this repo's host — never send a
-    # cloud token to a self-hosted host or vice versa.
-    if not token or not saved_token_matches_repo(provider_id, saved_host, git_url or ""):
+    # Only use the token if it was saved for this repo's host (and, for Azure
+    # DevOps, organization): never send a cloud token to a self-hosted host or
+    # vice versa.
+    if not token or not saved_token_matches_repo(provider_id, saved_host, git_url or "", saved_org):
         # Negatively cache the empty result so a tokenless caller stops re-reading
         # the store per private space. Cleared on token save/delete (invalidate_user).
         cache.put(cache_key, {})
@@ -146,7 +151,7 @@ def repo_level(
         return ladder.NONE
 
     try:
-        listed = list_accessible_repos(provider_id, token, host)
+        listed = list_accessible_repos(provider_id, token, host, organization=saved_org)
     except TokenInvalid as e:
         store.mark_invalid(ctx.sub or "", provider_id)
         ctx.expired_providers.add(provider_id)

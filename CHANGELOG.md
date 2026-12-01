@@ -13,6 +13,15 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Added
+
+- Azure DevOps Services as a git credentials provider (`azure_devops`). Users
+  save an organization-scoped personal access token on the Git credentials page,
+  as for GitHub, and enter the organization the token is for. The token is only
+  sent to that organization. Visibility is read from the project, and
+  maintainer actions map to the Edit policies and Manage permissions repository
+  permissions. Azure DevOps Server and SSH URLs are not supported.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
