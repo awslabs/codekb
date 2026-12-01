@@ -20,8 +20,7 @@ and credentials in [Local setup](local.md#prerequisites).
 │   ├── src/              the Python package (see "How the image is built")
 │   ├── test/             unit tests (pytest)
 │   ├── pyproject.toml
-│   ├── constraints.txt   pinned dependency tree used by the image build
-│   └── uv.lock           locked dependencies for local development
+│   └── uv.lock           locked dependencies for the image and local development
 ├── frontend/             React + Vite + Cloudscape UI
 ├── infra/
 │   ├── cdk/              CDK app for the hosted deployment (see "Deploying to AWS")
@@ -118,10 +117,12 @@ separate: `aws-codekb-backend`, set by `[project] name`.
 root**, not `backend/`. It has three stages:
 
 1. A `node` stage builds the SPA from `frontend/`.
-2. A builder stage installs the backend and its dependencies, pinned by
-   `backend/constraints.txt`, into a virtual environment at `/opt/venv`. This
-   stage has the compilers that the tree-sitter parsers need, and it is
-   discarded.
+2. A builder stage installs the backend and its dependencies from
+   `backend/uv.lock`, into a virtual environment at `/opt/venv`, with the `uv`
+   binary copied in from its published image. The stage has the compilers that
+   the tree-sitter parsers need, and it is discarded. Because the tests,
+   `run.sh` and the image all install the same lockfile, a dependency bump is a
+   single change to `uv.lock`.
 3. The runtime stage copies in the virtual environment, the backend source, and
    the SPA. The SPA lands at `/app/src/static/dist`, where
    `backend/src/api/app.py` looks for it. The runtime has no compilers, and it
