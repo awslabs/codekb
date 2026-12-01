@@ -165,9 +165,20 @@ class FlowAnalyzer(IFlowAnalyzer):
             for component in callable_components:
                 components_by_file[str(component.file_path)].append(component)
 
-            # First pass: Process callable components file by file
-            for file_path, file_components in components_by_file.items():
-                self._process_file_components(file_components, component_lookup, components)
+            # Python bindings whose initializer runs outside any function (a
+            # class body or the module level) may call a function. No callable
+            # component owns such a call, so the indexed binding receives it.
+            call_holders_by_file = self._group_python_call_holders(components)
+
+            # First pass: Process callable components file by file, with the
+            # bindings whose initializer belongs to the same tree
+            for file_path in dict.fromkeys([*components_by_file, *call_holders_by_file]):
+                self._process_file_components(
+                    components_by_file.get(file_path, []),
+                    component_lookup,
+                    components,
+                    call_holders_by_file.get(file_path, []),
+                )
 
             # Second pass: Re-process functions with inferred parameter types
             if self._inferred_param_types or self._dart_inferred_named_param_types:
@@ -253,10 +264,14 @@ class FlowAnalyzer(IFlowAnalyzer):
                 components = self._component_repository.get_all_components()
                 self.build_call_graph(components)
 
-            if component not in self._call_graph:
-                # Component exists in catalog but not in the call graph
-                # (e.g. classes, variables — only functions/methods have call graph entries).
-                # Return an empty analysis instead of raising.
+            if component not in self._call_graph and component not in self._reverse_call_graph:
+                # Component exists in catalog but has no call-graph entry: it
+                # neither calls nor is called (only functions/methods are graph
+                # keys up front; a Python binding gets one when its initializer
+                # calls something). Return an empty analysis instead of raising.
+                # A component that is only a *target* of calls — a class built by
+                # name — still has dependents in the reverse graph, and those are
+                # real relationships that must be reported.
                 return DependencyAnalysis(component=component)
 
             # Get direct dependencies. A component may call the same callee
@@ -476,18 +491,63 @@ class FlowAnalyzer(IFlowAnalyzer):
 
         return component_lookup
 
+    def _group_python_call_holders(self, components: List[Component]) -> Dict[str, List[Component]]:
+        """Group Python bindings whose initializer is evaluated outside a function.
+
+        A module-level assignment runs on import and a class-body assignment runs
+        when the class body executes, so either may call a function with no
+        callable component in between. Those assignments are already indexed as
+        variable or constant components, and the binding itself becomes the
+        caller of whatever its initializer calls.
+
+        A local assignment is excluded: its enclosing function already owns those
+        calls. So is a binding nested in a function (a class defined inside one),
+        and a call with no indexed binding at all — none of them gets an invented
+        owner.
+        """
+        parent_by_id = {component.id: component.parent_component for component in components}
+        type_by_id = {component.id: component.type for component in components}
+
+        def executes_outside_functions(component: Component) -> bool:
+            parent = parent_by_id.get(component.id)
+            while parent is not None:
+                # Only class bodies may sit between the binding and module level.
+                if type_by_id.get(parent) != ComponentType.CLASS:
+                    return False
+                parent = parent_by_id.get(parent)
+            return True
+
+        holders_by_file: Dict[str, List[Component]] = defaultdict(list)
+        for component in components:
+            if component.language != "python":
+                continue
+            if component.type not in (ComponentType.VARIABLE, ComponentType.CONSTANT):
+                continue
+            if not executes_outside_functions(component):
+                continue
+            holders_by_file[str(component.file_path)].append(component)
+        return holders_by_file
+
     def _process_file_components(
         self,
         file_components: List[Component],
         component_lookup: Dict[str, str],
         all_components: List[Component],
+        call_holder_components: Optional[List[Component]] = None,
     ) -> None:
-        """Process all components in a single file with shared AST."""
-        if not file_components:
+        """Process all components in a single file with shared AST.
+
+        ``call_holder_components`` are the bindings in this file whose
+        initializer is evaluated outside any function. They are extracted from
+        the same tree and their calls are attributed to the binding.
+        """
+        call_holder_components = call_holder_components or []
+        if not file_components and not call_holder_components:
             return
 
-        file_path = file_components[0].file_path
-        language = file_components[0].language
+        sample_component = (file_components or call_holder_components)[0]
+        file_path = sample_component.file_path
+        language = sample_component.language
 
         # Get or parse AST for this file
         cache_key = tree_cache_key(file_path, language)
@@ -500,9 +560,11 @@ class FlowAnalyzer(IFlowAnalyzer):
                 return
 
         syntax_tree = self._file_cache[cache_key]
+        holder_ids = {component.id for component in call_holder_components}
 
         # Process each component in this file
-        for component in file_components:
+        for component in [*file_components, *call_holder_components]:
+            is_call_holder = component.id in holder_ids
             calls_with_lines = self._extract_calls_from_ast(
                 syntax_tree,
                 component.line_number - 1,  # Convert to 0-based
@@ -511,6 +573,9 @@ class FlowAnalyzer(IFlowAnalyzer):
                 component.id,
                 language,
                 all_components,
+                # A binding's range is an initializer expression, not a function
+                # body: a lambda inside it runs later, when it is called.
+                expression_scope=is_call_holder,
             )
 
             # Remove duplicates while preserving order
@@ -520,6 +585,11 @@ class FlowAnalyzer(IFlowAnalyzer):
                 if (call, line) not in seen:
                     seen.add((call, line))
                     unique_calls.append((call, line))
+
+            # Only callers that call something enter the graph, so the graph is
+            # not padded with an entry per constant.
+            if is_call_holder and not unique_calls:
+                continue
 
             self._call_graph[component.id] = unique_calls
 
@@ -952,8 +1022,15 @@ class FlowAnalyzer(IFlowAnalyzer):
         component_id: str,
         language: str,
         all_components: List[Component],
+        expression_scope: bool = False,
     ) -> List[Tuple[str, int]]:
-        """Extract function calls with line numbers from AST nodes within line range."""
+        """Extract function calls with line numbers from AST nodes within line range.
+
+        ``expression_scope`` says the range is an initializer expression evaluated
+        outside any function rather than a function body. Every lambda or nested
+        definition inside it then runs later, when called, so it contributes no
+        call at the range's own execution time.
+        """
         calls_with_lines = []
 
         # Get language-specific parser
@@ -979,9 +1056,14 @@ class FlowAnalyzer(IFlowAnalyzer):
                 return
 
             in_range = start_line <= node_start_line <= end_line
-            is_nested_function = (
-                in_range and node.type in function_node_types and node_start_line > start_line
-            )
+            is_function_node = node.type in function_node_types
+            # A nested function inside a function body is a separate scope once
+            # it starts below the body; a same-line lambda belongs to the body.
+            is_nested_function = in_range and is_function_node and node_start_line > start_line
+            # An expression range is evaluated outside any function, so every
+            # function or lambda inside it is deferred to its own call time and
+            # contributes no call, even on the range's first line.
+            is_deferred_scope = expression_scope and in_range and is_function_node
 
             # Process call nodes
             if in_range and node.type in call_node_types and not inside_nested_function:
@@ -1002,6 +1084,7 @@ class FlowAnalyzer(IFlowAnalyzer):
                 and node.type == "lambda"
                 and in_range
                 and not inside_nested_function
+                and not is_deferred_scope
             ):
                 self._extract_calls_from_lambda(
                     node, calls_with_lines, component_lookup, component_id, language_parser
@@ -1010,7 +1093,10 @@ class FlowAnalyzer(IFlowAnalyzer):
             # Visit children
             if node_start_line <= end_line:
                 for child in node.children:
-                    visit_node(child, inside_nested_function or is_nested_function)
+                    visit_node(
+                        child,
+                        inside_nested_function or is_nested_function or is_deferred_scope,
+                    )
 
         visit_node(root_node)
         calls_with_lines.sort(key=lambda x: x[1])
