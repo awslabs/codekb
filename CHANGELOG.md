@@ -21,6 +21,10 @@ infrastructure together.
   sent to that organization. Visibility is read from the project, and
   maintainer actions map to the Edit policies and Manage permissions repository
   permissions. Azure DevOps Server and SSH URLs are not supported.
+- The CDK deploy passes `CODEKB_GIT_CREDENTIALS_PROVIDERS` and
+  `CODEKB_ALLOWED_GIT_HOSTS` from the deploy shell to the service, so a CDK
+  deployment can enable providers other than GitHub.
+  `CODEKB_ALLOWED_GIT_HOSTS` replaces the stage profile's Git host allowlist.
 
 ## [1.2.0] - 2026-12-01
 
