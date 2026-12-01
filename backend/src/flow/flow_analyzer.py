@@ -1234,6 +1234,7 @@ class FlowAnalyzer(IFlowAnalyzer):
                 call_type=CallType.DIRECT,
                 file_location=f"{component}:{line_number}",
                 line_number=line_number,
+                depth=current_depth + 1,
             )
 
             flow.add_step(step)

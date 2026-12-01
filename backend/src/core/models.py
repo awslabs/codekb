@@ -618,6 +618,9 @@ class FlowStep:
         file_location: File and line where call occurs
         line_number: Line number where the call occurs
         conditional_info: Additional info for conditional calls
+        depth: Nesting level of the step in the trace: 1 for a call the
+            start component makes, 2 for a call that callee makes, and so on.
+            0 when not recorded.
     """
 
     sequence_number: int
@@ -627,6 +630,7 @@ class FlowStep:
     file_location: str
     line_number: Optional[int] = None
     conditional_info: Optional[str] = None
+    depth: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert flow step to dictionary representation."""
@@ -638,6 +642,7 @@ class FlowStep:
             "file_location": self.file_location,
             "line_number": self.line_number,
             "conditional_info": self.conditional_info,
+            "depth": self.depth,
         }
 
     @classmethod
@@ -651,6 +656,7 @@ class FlowStep:
             file_location=data["file_location"],
             line_number=data.get("line_number"),
             conditional_info=data.get("conditional_info"),
+            depth=data.get("depth", 0),
         )
 
 
@@ -676,7 +682,7 @@ class ExecutionFlow:
     def add_step(self, step: FlowStep) -> None:
         """Add a step to the execution flow."""
         self.flow_steps.append(step)
-        self.total_depth = max(self.total_depth, step.sequence_number)
+        self.total_depth = max(self.total_depth, step.depth)
 
     def get_called_components(self) -> List[str]:
         """Get list of all components called in this flow."""
