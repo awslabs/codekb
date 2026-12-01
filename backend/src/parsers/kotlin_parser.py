@@ -20,8 +20,18 @@ class KotlinParser(BaseLanguageParser):
     """Kotlin-specific parser implementation."""
 
     def get_call_node_types(self) -> List[str]:
-        """Return AST node types that represent function calls in Kotlin."""
-        return ["call_expression"]
+        """Return AST node types that represent function calls in Kotlin.
+
+        A method reference is a call node too: ``::label`` parses as a
+        ``callable_reference``, and ``this::upper``/``Type::member`` as a
+        ``navigation_expression`` whose second child is ``::``. The stream or
+        callback that receives the reference calls that method, possibly later
+        — the same "may call" edge a call in a lambda body already gives its
+        enclosing function. Ordinary navigation (``obj.member``) shares the
+        node type, so ``extract_call_name`` names the references and ignores
+        the rest.
+        """
+        return ["call_expression", "callable_reference", "navigation_expression"]
 
     def get_function_node_types(self) -> List[str]:
         """Return AST node types that represent function definitions in Kotlin."""
@@ -29,6 +39,12 @@ class KotlinParser(BaseLanguageParser):
 
     def extract_call_name(self, function_node: Any) -> Optional[str]:
         """Extract function name from Kotlin call node."""
+        parent = getattr(function_node, "parent", None)
+        # The framework hands us the FIRST child of the call node. For a method
+        # reference that child is the receiver (``this``, ``Type``, or the
+        # ``::`` token), so read the name from the enclosing reference instead.
+        if parent is not None and parent.type in ("navigation_expression", "callable_reference"):
+            return self._method_reference_name(parent)
         if function_node.type == "identifier":
             return self._get_node_text_simple(function_node)
         elif function_node.type == "navigation_expression":
@@ -40,6 +56,31 @@ class KotlinParser(BaseLanguageParser):
                 method_name = self._get_node_text_simple(method_name_node)
                 return f"{object_name}.{method_name}"
         return None
+
+    def _method_reference_name(self, reference_node: Any) -> Optional[str]:
+        """Name a method reference by the call it stands for.
+
+        The resolver then needs no new rule. ``::label`` has no receiver: it
+        names a top-level function, or a member of the enclosing class, the
+        same target a bare ``label()`` call reaches. ``this::m``/``super::m``
+        name that same enclosing-class method, while ``Type::m``/``expr::m``
+        name the dotted method the existing receiver resolution already
+        handles. Navigation without ``::`` is an ordinary property access, not
+        a call, and yields no name.
+        """
+        if reference_node.type == "callable_reference":
+            named = [child for child in reference_node.children if child.type != "::"]
+            if not named:
+                return None
+            return self._get_node_text_simple(named[-1])
+        children = reference_node.children
+        if len(children) < 3 or children[1].type != "::":
+            return None
+        receiver = self._get_node_text_simple(children[0])
+        member = self._get_node_text_simple(children[2])
+        if receiver in ("this", "super"):
+            return member
+        return f"{receiver}.{member}"
 
     def extract_components(
         self, root_node: Any, source_code: bytes, file_path: Path

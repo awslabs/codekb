@@ -54,6 +54,11 @@ infrastructure together.
 
 ### Fixed
 
+- Java and Kotlin method references (`this::validate`, `Orders::upper`, Kotlin
+  `::label`, `this::upper`, `Type::member`) had no call-graph edge from the
+  method that holds the reference. They now resolve to the method they name, so
+  stream and callback code shows those callees. A constructor reference
+  (`Type::new`) still adds no edge.
 - C# member and parameter names were taken from the type when the type was a
   simple name (`DateTime CreatedAt` indexed as `DateTime`), which collapsed
   distinct members onto one id and lost source, calls, and descriptions for the
