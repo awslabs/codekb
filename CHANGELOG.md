@@ -17,6 +17,12 @@ infrastructure together.
 
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
+- Azure DevOps Services as a git credentials provider (`azure_devops`). Users
+  save an organization-scoped personal access token on the Git credentials page,
+  as for GitHub, and enter the organization the token is for. The token is only
+  sent to that organization. Visibility is read from the project, and
+  maintainer actions map to the Edit policies and Manage permissions repository
+  permissions. Azure DevOps Server and SSH URLs are not supported.
 
 ## [1.2.0] - 2026-12-01
 

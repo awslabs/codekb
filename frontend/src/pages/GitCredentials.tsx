@@ -17,8 +17,10 @@ import { api, ApiError, GitCredential } from "../api/client";
 
 // Display metadata per provider id. Which providers appear is driven entirely
 // by the server (config.git_credential_providers); this only supplies the label
-// and the minimum token scopes. Unknown ids fall back sensibly.
-const PROVIDER_META: Record<string, { label: string; scopes: string }> = {
+// and the minimum token scopes. Unknown ids fall back sensibly. `organization`
+// marks a provider whose tokens are scoped to one organization (Azure DevOps):
+// the form asks for it and it is saved with the token.
+const PROVIDER_META: Record<string, { label: string; scopes: string; organization?: boolean }> = {
   github: {
     label: "GitHub",
     scopes: "gitCredentials.scopesGithub",
@@ -31,6 +33,11 @@ const PROVIDER_META: Record<string, { label: string; scopes: string }> = {
     label: "Bitbucket",
     scopes: "gitCredentials.scopesBitbucket",
   },
+  azure_devops: {
+    label: "Azure DevOps",
+    scopes: "gitCredentials.scopesAzureDevops",
+    organization: true,
+  },
 };
 
 const metaFor = (id: string) =>
@@ -39,8 +46,9 @@ const metaFor = (id: string) =>
 interface Draft {
   username: string;
   token: string;
+  organization: string;
 }
-const emptyDraft: Draft = { username: "", token: "" };
+const emptyDraft: Draft = { username: "", token: "", organization: "" };
 
 export default function GitCredentials() {
   const { t } = useTranslation();
@@ -123,7 +131,11 @@ export default function GitCredentials() {
     setMessages((m) => { const next = { ...m }; delete next[id]; return next; });
 
   const startEdit = (id: string) => {
-    setDraft(id, { ...emptyDraft, username: connected[id]?.username ?? "" });
+    setDraft(id, {
+      ...emptyDraft,
+      username: connected[id]?.username ?? "",
+      organization: connected[id]?.organization ?? "",
+    });
     setEditing((e) => ({ ...e, [id]: true }));
     clearMessage(id);
   };
@@ -135,8 +147,13 @@ export default function GitCredentials() {
 
   const save = async (id: string) => {
     const draft = draftFor(id);
+    const needsOrg = !!metaFor(id).organization;
     if (!draft.username.trim() || !draft.token.trim()) {
       setMessage(id, "error", t("gitCredentials.enterBoth"));
+      return;
+    }
+    if (needsOrg && !draft.organization.trim()) {
+      setMessage(id, "error", t("gitCredentials.enterOrganization"));
       return;
     }
     setBusy(id);
@@ -145,6 +162,7 @@ export default function GitCredentials() {
       const res = await api.saveGitCredential(id, {
         username: draft.username.trim(),
         token: draft.token,
+        ...(needsOrg && { organization: draft.organization.trim() }),
       });
       setMessage(id, "success", t("gitCredentials.savedAs", { username: res.username }));
       setEditing((e) => ({ ...e, [id]: false }));
@@ -183,6 +201,19 @@ export default function GitCredentials() {
     const msg = messages[id];
     return (
       <SpaceBetween size="m">
+        {meta.organization && (
+          <FormField
+            label={t("gitCredentials.organization")}
+            description={t("gitCredentials.organizationDescription")}
+          >
+            <Input
+              value={draftFor(id).organization}
+              onChange={(e) => setDraft(id, { organization: e.detail.value })}
+              placeholder={t("gitCredentials.organizationPlaceholder")}
+              disabled={isBusy}
+            />
+          </FormField>
+        )}
         <FormField label={t("gitCredentials.username")}>
           <Input
             value={draftFor(id).username}
@@ -258,8 +289,10 @@ export default function GitCredentials() {
                         : t("gitCredentials.verified")}
                   </Box>
                 </div>
-                {conn.username && (
-                  <Box color="text-body-secondary">{conn.username}</Box>
+                {(conn.username || conn.organization) && (
+                  <Box color="text-body-secondary">
+                    {[conn.username, conn.organization].filter(Boolean).join(" · ")}
+                  </Box>
                 )}
               </div>
               <SpaceBetween size="xs" direction="horizontal">
