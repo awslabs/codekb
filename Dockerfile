@@ -8,8 +8,9 @@
 #
 # The runtime stage carries NO compilers or dev headers: gcc/g++/make and the
 # Python dev headers tree-sitter needs exist only in the builder, which is
-# discarded. Dependencies are pinned via backend/constraints.txt so a build is
-# reproducible and a fresh upstream release can't silently change what ships.
+# discarded. Dependencies come from backend/uv.lock — the same lockfile
+# `uv sync`, `uv run pytest` and scripts/run.sh use — so the image, the tests
+# and a source run install identical versions.
 #
 # scripts/build-image.sh builds this locally (--arch sets BASE_PLATFORM), and
 # the CDK Service stack builds it via fromAsset with the Cognito build args.
@@ -50,32 +51,38 @@ RUN find build -iname 'README*' -delete || true
 # else from this stage ships.
 FROM --platform=${BASE_PLATFORM} public.ecr.aws/amazonlinux/amazonlinux:2023 AS builder
 
-RUN dnf install -y python3.11 python3.11-pip python3.11-devel \
+# uv installs the tree from backend/uv.lock. The image tag also names the uv
+# release that wrote the lockfile, so the lock's revision is understood.
+COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /uvx /bin/
+
+RUN dnf install -y python3.11 python3.11-devel \
     gcc gcc-c++ make && \
     dnf clean all
 
-# Isolated venv so the runtime gets exactly these packages, nothing from the
-# system Python.
-RUN python3.11 -m venv /opt/venv
+# uv owns this virtualenv (not backend/.venv); the runtime stage copies it.
+# UV_PYTHON_DOWNLOADS=never keeps the build on the system interpreter that the
+# runtime stage also installs. UV_LINK_MODE=copy avoids hardlinking the build
+# cache into the venv.
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON=/usr/bin/python3.11 \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy
 ENV PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /app
 
-# ── Layer 1: dependencies only (cached unless pyproject/constraints change) ─
-COPY backend/pyproject.toml backend/constraints.txt ./
-# A stub package, so setuptools can resolve "src" before the real source lands.
-# default.yaml is declared as package-data, so it has to exist here too.
-RUN mkdir -p src/core && touch src/__init__.py
-COPY backend/src/core/default.yaml src/core/default.yaml
-# -c constraints.txt pins the fully-resolved tree to exact versions.
-RUN pip install --no-cache-dir -c constraints.txt .
+# ── Layer 1: dependencies only (cached unless pyproject.toml/uv.lock change) ─
+COPY backend/pyproject.toml backend/uv.lock ./
+# --frozen: install uv.lock verbatim, never re-resolve. --no-install-project:
+# dependencies only, so editing the backend source does not invalidate this
+# layer.
+RUN uv sync --frozen --no-dev --no-install-project --compile-bytecode
 
 # ── Layer 2: the real source (changes often; the install above is cached) ─
 COPY backend/src/ src/
-
-# Reinstall with the real source. --no-deps skips re-resolving dependencies.
-RUN pip install --no-cache-dir --no-deps . && \
-    rm -rf build *.egg-info src/*.egg-info
+# Install the project itself, non-editable (as the previous pip install did),
+# without touching the resolved dependencies.
+RUN uv sync --frozen --no-dev --no-editable --compile-bytecode
 
 # ── Stage 3: runtime (no compilers, no dev headers) ──────────────────
 FROM --platform=${BASE_PLATFORM} public.ecr.aws/amazonlinux/amazonlinux:2023
