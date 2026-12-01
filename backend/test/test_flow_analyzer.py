@@ -17,6 +17,7 @@ from src.core.models import (
     Visibility,
 )
 from src.flow.flow_analyzer import FlowAnalyzer
+from src.vector.summarization_packer import SummarizationPacker
 
 
 def _make_function(comp_id: str, *, line: int = 1, end_line: int = 10) -> Component:
@@ -327,3 +328,33 @@ def test_call_graph_with_source_reads_relative_paths_from_the_source_root(tmp_pa
 
     assert graph["source"] == "def a():\n    return b()\n"
     assert graph["calls"][0]["source"] == "def b():\n    return 1\n"
+
+
+def test_call_graph_with_source_uses_shortest_path_for_depth_limit(tmp_path):
+    """A shared callee must not lose its children after a longer path reaches it first."""
+    (tmp_path / "synthetic.py").write_text("def placeholder():\n    pass\n")
+    analyzer = _build_analyzer_with_graph(
+        {
+            "root": ["via", "shared"],
+            "via": ["shared"],
+            "shared": ["leaf"],
+            "leaf": [],
+        }
+    )
+
+    graph = analyzer.build_call_graph_with_source("root", 3, source_root=tmp_path)
+
+    assert [child["id"] for child in graph["calls"]] == ["via", "shared"]
+    assert graph["calls"][1]["calls"][0]["id"] == "leaf"
+    shallow = analyzer.build_call_graph_with_source("root", 2, source_root=tmp_path)
+    assert shallow["calls"][1]["calls"] == []
+
+    packer = SummarizationPacker(
+        fetch_graph=lambda component_id, depth: analyzer.build_call_graph_with_source(
+            component_id, depth, source_root=tmp_path
+        ),
+        description_cache={},
+        max_depth=3,
+        max_input_words=1000,
+    )
+    assert "leaf" in packer.build_individual("root")[0].source_ids
