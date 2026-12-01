@@ -1,5 +1,6 @@
 """Rust-specific flow analysis support methods."""
 
+import re
 from typing import Dict, List, Optional, Tuple, Any
 
 
@@ -269,3 +270,111 @@ def get_rust_parameter_names(node: Any, function_start_line: int, get_node_text_
                 break
 
     return names
+
+
+# ── Calls inside macro invocations ───────────────────────────────────────────
+# tree-sitter-rust parses a macro's arguments as one uninterpreted token_tree,
+# so `tri!(self.validate())` contains no call_expression and the ordinary AST
+# walk sees no call. Most macros take ordinary expressions, so the token text
+# is re-parsed inside a function body and the calls in that tree are read
+# normally; a token scan covers token streams that are not an expression.
+
+# Wrapper for the second parse. The token text begins on the wrapper's first
+# line, so a node's row in the re-parsed tree is its line offset from the
+# token tree's own first line.
+_MACRO_WRAPPER_PREFIX = b"fn __codekb_macro_calls() { "
+_MACRO_WRAPPER_SUFFIX = b" }"
+
+# Token trees nest for their inner delimiters. Bound the re-parse recursion so
+# pathological nesting cannot cost more than a small multiple of the source it
+# came from; past the bound the token scan still runs.
+MACRO_REPARSE_MAX_DEPTH = 8
+
+# Nodes whose text must never be read as code by the token scan.
+_MACRO_LITERAL_NODE_TYPES = frozenset(
+    {
+        "string_literal",
+        "raw_string_literal",
+        "char_literal",
+        "line_comment",
+        "block_comment",
+    }
+)
+
+# `receiver.name(` in a token stream. Tokens are joined with spaces, and the
+# lookbehind rejects the tail of a longer identifier.
+_MACRO_CALL_PATTERN = re.compile(r"(?<![\w$])([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(")
+
+
+def rust_macro_token_tree(macro_node: Any) -> Optional[Any]:
+    """Return the `token_tree` child of a Rust `macro_invocation` node."""
+    for child in macro_node.children:
+        if child.type == "token_tree":
+            return child
+    return None
+
+
+def reparse_rust_macro_token_tree(parser: Any, token_tree: Any) -> Optional[Any]:
+    """Re-parse a macro token tree as an expression inside a function body.
+
+    Returns the wrapper's `block` node when the token text parses cleanly, or
+    None when it is not an expression (for example a `macro_rules!` matcher
+    fragment). Rows in the returned tree are line offsets from the token
+    tree's first line.
+    """
+    if parser is None:
+        return None
+    text = token_tree.text
+    if not text:
+        return None
+    tree = parser.parse(_MACRO_WRAPPER_PREFIX + text + _MACRO_WRAPPER_SUFFIX)
+    root = tree.root_node
+    if root.has_error:
+        return None
+    for child in root.children:
+        if child.type != "function_item":
+            continue
+        for body in child.children:
+            if body.type == "block":
+                return body
+    return None
+
+
+def rust_macro_token_scan(token_tree: Any, get_node_text_fn) -> List[Tuple[str, int]]:
+    """Find `receiver.name(` calls in a token tree that could not be re-parsed.
+
+    Returns `(call_name, line_offset)` pairs, where the offset is in lines from
+    the token tree's first line. String, char and comment nodes are dropped and
+    `$` metavariables are skipped, so text that merely looks like a call (a
+    format string, a commented-out line, a macro pattern) is not reported.
+    """
+    origin_line = token_tree.start_point[0]
+    tokens_by_line: Dict[int, List[str]] = {}
+
+    def collect(node: Any) -> None:
+        skip_next = False
+        for child in node.children:
+            if skip_next:
+                # `$name` is a macro metavariable, not a value to call a
+                # method on.
+                skip_next = False
+                continue
+            if child.type in _MACRO_LITERAL_NODE_TYPES:
+                continue
+            if child.type == "$":
+                skip_next = True
+                continue
+            if child.type == "token_tree":
+                collect(child)
+            else:
+                line = child.start_point[0] - origin_line
+                tokens_by_line.setdefault(line, []).append(get_node_text_fn(child))
+
+    collect(token_tree)
+
+    calls: List[Tuple[str, int]] = []
+    for line in sorted(tokens_by_line):
+        text = " ".join(tokens_by_line[line])
+        for receiver, method in _MACRO_CALL_PATTERN.findall(text):
+            calls.append((f"{receiver}.{method}", line))
+    return calls
