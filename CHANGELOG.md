@@ -13,6 +13,8 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+## [1.2.0] - 2026-12-01
+
 ### Added
 
 - The C# parser indexes more of the language: enum members (as constants),
@@ -22,8 +24,25 @@ infrastructure together.
   `incomplete_coverage` when an eligible function or method is left without a
   generated description, instead of completing with silent gaps. Coverage (N/N)
   is surfaced on the pipeline status.
+- English and Japanese UI, with a language switcher in the header that is
+  remembered in the browser. New spaces can set an output language for
+  generated descriptions and the Space Overview (`analysis_language`,
+  `overview_language`), and refresh keeps it. The overview language can also be
+  chosen when generating or regenerating an overview.
 
 ### Changed
+
+- The `list_spaces` and `list_hyperspaces` MCP tools return one page at a time
+  instead of every record, so they stay usable with thousands of spaces. Items
+  carry only the fields needed to pick one (full detail stays in
+  `get_space_details` / `get_hyperspace_details`), sorted by id with offset
+  paging and `has_more` / `next_offset`. The page size is set by the server
+  (`mcp.list_page_size`, default 100). The REST API is unchanged.
+- The `find_component`, `show_component`, and `search_components` MCP tools
+  return the generated business description instead of the heuristic
+  placeholder text, matching the REST API and semantic search.
+- Removed the `overwritten_components` statistic from `status.json` and the
+  `get_stats` / `get_space_details` MCP tools. It always reported 0.
 
 - Summarization sizes its input batches by an operator-configured token budget
   (`CODEKB_SUMMARIZATION_INPUT_TOKEN_BUDGET`) instead of a character ceiling, so
@@ -58,6 +77,17 @@ infrastructure together.
   method. V2 spaces only.
 - Summarization retry and batch-packing edge cases, including identical
   oversized prompts being re-sent.
+- Git URL validation rejects URLs whose allowlisted host could differ from the
+  host git connects to: a percent-encoded user name or host, or an authority
+  that `urlparse` and git split differently (such as
+  `ssh://git@github.com?@evil.example.net/...`). A malformed bracketed host now
+  returns a validation error.
+- OAuth `code` and `state` values no longer appear in traces or the DEBUG
+  request log. FastAPI's built-in telemetry, which recorded the raw query
+  string, is turned off.
+- A space that failed during upload or deletion lost its owner and provenance
+  in `status.json`. The failed status now keeps them, so the owner can still
+  see the space and retry.
 
 ## [1.1.0] - 2026-11-27
 
@@ -100,6 +130,7 @@ First tracked release. Established the baseline feature set:
 - Semantic code search over components by intent.
 - Agent Hopper chat agent grounded in analyzed code, with an Impact Analysis mode.
 
-[Unreleased]: https://github.com/awslabs/codekb/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/awslabs/codekb/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/awslabs/codekb/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/awslabs/codekb/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/awslabs/codekb/releases/tag/v1.0.0
