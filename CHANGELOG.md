@@ -18,6 +18,11 @@ infrastructure together.
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
 
+### Fixed
+
+- Reading a generated component description from the vector store now checks that the key
+  belongs to the requested space. Ids of the space being queried are unaffected.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
