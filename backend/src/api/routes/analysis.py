@@ -1,6 +1,7 @@
 """Analysis pipeline REST routes.
 
 POST   /spaces/{id}/refresh              — trigger space refresh
+POST   /spaces/{id}/resume-summarization — resume failed initial summarization
 GET    /spaces/{id}/status               — get analysis pipeline status
 GET    /spaces/{id}/knowledge-base       — get raw knowledge base JSON
 GET    /spaces/{id}/overview/{doc_key}   — get a Space Overview markdown document
@@ -93,6 +94,7 @@ class AnalysisStatus(BaseModel):
     summarize_total: int | None = None
     summarize_done: int | None = None
     summarize_percent: float | None = None
+    can_resume_summarization: bool = False
     # Written only by older refresh code; the next completed refresh clears it.
     refresh_warning: str | None = None
     space_overview_docs: list[SpaceOverviewDocEntry] = []
@@ -122,6 +124,20 @@ async def refresh_space(
     codekb_service = CodeKBService.instance()
     try:
         return codekb_service.refresh_space(space_id=space_id, actor=user.email, actor_sub=user.sub)
+    except SpaceNotFoundError:
+        raise HTTPException(status_code=404, detail=f"Space not found: {space_id}")
+    except ServiceError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+
+
+@router.post("/{space_id}/resume-summarization", status_code=202)
+async def resume_summarization(
+    space_id: str, request: Request, _authz: None = Depends(gate_write)
+) -> dict:
+    """Resume initial summarization from the saved analysis and vectors."""
+    require_current_user(request)
+    try:
+        return CodeKBService.instance().resume_summarization(space_id)
     except SpaceNotFoundError:
         raise HTTPException(status_code=404, detail=f"Space not found: {space_id}")
     except ServiceError as e:

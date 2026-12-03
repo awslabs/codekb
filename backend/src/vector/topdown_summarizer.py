@@ -176,6 +176,8 @@ class TopDownSummarizer:
         }
         self._indexed_cache: Set[str] = set()
         self._description_cache: Dict[str, str] = {}
+        self._resume_targets: set[str] | None = None
+        self._check_resume_owner: Callable[[], None] | None = None
         self._bedrock_client = None
         # Accumulates Bedrock LLM token consumption across every _call_bedrock
         # invocation in this summarization run (per-model). Surfaced via
@@ -578,6 +580,12 @@ class TopDownSummarizer:
         """
         freshly_indexed = 0
         for func_id, description in descriptions.items():
+            if self._resume_targets is not None and (
+                func_id not in self._resume_targets
+                or not isinstance(description, str)
+                or not description.strip()
+            ):
+                continue
             with self._lock:
                 if func_id in self._indexed_cache or func_id in self._claimed:
                     continue
@@ -698,6 +706,8 @@ class TopDownSummarizer:
         Returns the count freshly indexed; a parse/empty response indexes
         nothing and returns 0.
         """
+        if self._check_resume_owner is not None:
+            self._check_resume_owner()
         llm_start = time.time()
         descriptions, outcome = self._generate_descriptions(llm_input)
         llm_time = time.time() - llm_start
@@ -708,6 +718,8 @@ class TopDownSummarizer:
         if not descriptions:
             logger.warning(f"No descriptions returned for {label} [{outcome}]")
             return 0, outcome
+        if self._check_resume_owner is not None:
+            self._check_resume_owner()
         return self._index_descriptions(descriptions), outcome
 
     def _run_packed_call(self, call: "PackedCall", label: str) -> tuple[int, str]:
@@ -806,10 +818,20 @@ class TopDownSummarizer:
             )
         return total_freshly
 
+    def usage_stats(self) -> dict[str, Any]:
+        return {
+            "token_usage": self.token_usage.to_dict(),
+            "llm_workload": workload_record(self._llm, self.token_usage, self._bedrock_region),
+            "region": self._bedrock_region,
+        }
+
     async def summarize_all(
         self,
         targets: set[str] | None = None,
         prior_descriptions: dict[str, str] | None = None,
+        *,
+        resume: bool = False,
+        check_resume_owner: Callable[[], None] | None = None,
     ) -> Dict[str, Any]:
         """Execute complete top-down summarization.
 
@@ -822,6 +844,8 @@ class TopDownSummarizer:
                 changed functions and their stale callers. None summarizes all.
             prior_descriptions: Stored descriptions of functions not summarized
                 this run, so prompts show them in place of their source.
+            resume: Seed coverage from persisted vectors for an initial run.
+            check_resume_owner: Abort paid work if a resume lost its status claim.
 
         Returns:
             Summary statistics
@@ -841,6 +865,17 @@ class TopDownSummarizer:
         # filter). The run-level coverage gate at the end checks every one of
         # these made it into the index.
         eligible_targets = set(self._eligible_components(candidates, count_skipped=False))
+        if resume:
+            from .s3_vectors_client import S3VectorsClient
+
+            self._check_resume_owner = check_resume_owner
+            saved = S3VectorsClient().get_descriptions(
+                sorted(eligible_targets), require_description=True
+            )
+            self._description_cache.update(saved)
+            self._indexed_cache.update(saved)
+            self._resume_targets = eligible_targets - self._indexed_cache
+            self._packer.target_ids = self._resume_targets
         total_funcs = len(eligible_targets)
         functions_done = 0
         logger.info(
@@ -983,9 +1018,7 @@ class TopDownSummarizer:
             f"{self.stats['skipped_low_business_relevance']} skipped (low business relevance), "
             f"{len(self._indexed_cache)} total in cache"
         )
-        self.stats["token_usage"] = self.token_usage.to_dict()
-        self.stats["llm_workload"] = workload_record(self._llm, self.token_usage, self._bedrock_region)
-        self.stats["region"] = self._bedrock_region
+        self.stats.update(self.usage_stats())
 
         # Coverage gate: every eligible target must have a description. Report
         # coverage (e.g. "567/567") and, if any are missing on a run that did NOT
@@ -994,6 +1027,7 @@ class TopDownSummarizer:
             covered = eligible_targets & self._indexed_cache
             uncovered = sorted(eligible_targets - self._indexed_cache)
         self.stats["coverage"] = f"{len(covered)}/{len(eligible_targets)}"
+        self.stats["covered_count"] = len(covered)
         if uncovered and not self._stop_reason:
             self._stop_reason = "incomplete_coverage"
             logger.error(

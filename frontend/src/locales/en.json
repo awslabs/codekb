@@ -854,6 +854,9 @@
     "backToSpaces": "Back to spaces",
     "analysisFailed": "Analysis failed",
     "analysisFailedBody": "The analysis pipeline encountered an error. Check the service logs for details, or try creating the space again.",
+    "resumeSummarization": "Resume summarization",
+    "resumeSummarizationNote": "Resume to retry missing summaries without re-indexing saved ones.",
+    "errResumeSummarization": "Could not resume summarization: {{message}}",
     "spaceNotFound": "Space not found",
     "refreshSnapshotNote": "Showing the last indexed snapshot{{commit}}. Semantic search may return incomplete results until the refresh commits.",
     "summarizedChanged": "Summarized {{done}} of {{total}} changed functions",
@@ -1027,6 +1030,7 @@
     },
     "tokenOp": {
       "space_creation": "Space creation",
+      "space_resume": "Summarization resume",
       "space_overview": "Space Overview",
       "space_refresh": "Space refresh"
     },

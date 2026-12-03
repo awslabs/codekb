@@ -363,7 +363,9 @@ class S3VectorsClient:
             logger.error(f"get_vector failed for key '{key}': {e}", exc_info=True)
             raise
 
-    def get_descriptions(self, keys: List[str]) -> Dict[str, str]:
+    def get_descriptions(
+        self, keys: List[str], *, require_description: bool = False
+    ) -> Dict[str, str]:
         """Stored ``description`` metadata per key. Keys with no vector are omitted."""
         unique_keys = list(dict.fromkeys(keys))
         descriptions: Dict[str, str] = {}
@@ -377,6 +379,10 @@ class S3VectorsClient:
             )
             for vector in response.get("vectors", []):
                 description = (vector.get("metadata") or {}).get("description")
+                if require_description and (
+                    not isinstance(description, str) or not description.strip()
+                ):
+                    raise ValueError("An existing vector has no usable description")
                 if description:
                     descriptions[vector["key"]] = description
         logger.debug(

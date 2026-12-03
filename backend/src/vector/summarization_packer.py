@@ -131,6 +131,7 @@ class SummarizationPacker:
     ) -> None:
         self._fetch_graph = fetch_graph
         self._description_cache = description_cache
+        self.target_ids: set[str] | None = None
         self._max_depth = max(0, int(max_depth))
         # Word budget for one call's data block. Words are a model-agnostic proxy
         # for tokens: the summarizer derives this from a configured token budget
@@ -337,7 +338,7 @@ class SummarizationPacker:
 
         # Past the fitting depth: signature only, no recursion, no edges exposed
         # (its subtree is not shown in this call), not requested.
-        if depth > depth_limit:
+        if depth > depth_limit or (self.target_ids is not None and fid not in self.target_ids):
             nodes.append(_Node(fid, ntype, STATUS_SIGNATURE, [], self._signature(node)))
             return
 

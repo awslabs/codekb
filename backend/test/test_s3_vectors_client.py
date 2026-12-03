@@ -1,5 +1,7 @@
 """Tests for S3 Vectors client helpers."""
 
+import pytest
+
 from src.core import prompt_spotlighting as ps
 from src.vector.s3_vectors_client import S3VectorsClient
 
@@ -227,6 +229,12 @@ class TestGetDescriptions:
 
         assert client.get_descriptions([]) == {}
         assert calls == []
+
+    def test_strict_lookup_distinguishes_a_missing_key_from_an_unusable_vector(self):
+        client, _ = self._client({"space::empty": {"description": " "}})
+        assert client.get_descriptions(["space::missing"], require_description=True) == {}
+        with pytest.raises(ValueError, match="no usable description"):
+            client.get_descriptions(["space::empty"], require_description=True)
 
 
 class TestRetrieveScoped:
