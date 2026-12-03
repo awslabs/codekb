@@ -13,6 +13,11 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Fixed
+
+- Reading a generated component description from the vector store now checks that the key
+  belongs to the requested space. Ids of the space being queried are unaffected.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
