@@ -461,7 +461,9 @@ class TestTopDownSummarizerLlmSettings:
         from test.bedrock_fakes import RejectingBedrockClient
 
         s = self._summarizer()
-        s._bedrock_client = RejectingBedrockClient("Rate exceeded", code="ThrottlingException")
+        s._bedrock_client = RejectingBedrockClient(
+            "Internal failure", code="InternalServerException"
+        )
 
         with pytest.raises(RuntimeError):
             s._call_bedrock("p", "i")
