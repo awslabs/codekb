@@ -24,7 +24,8 @@ from ..core.circuit_breaker import CircuitBreaker
 from ..core.language_directive import LanguageDirective, resolve_language_directive
 from ..core.llm_settings import (
     Workload,
-    anthropic_request_fields,
+    invoke_model_request,
+    is_openai_invoke_model,
     max_tokens_error,
     settings_error_from_bedrock,
 )
@@ -382,11 +383,7 @@ class TopDownSummarizer:
 
         model_id = self._llm.model_id
         full_prompt = build_prompt(prompt, self._bounded_input(input_text))
-        request = {
-            "anthropic_version": "bedrock-2023-05-31",
-            **anthropic_request_fields(self._llm),
-            "messages": [{"role": "user", "content": full_prompt}],
-        }
+        request = invoke_model_request(self._llm, full_prompt)
         body = json.dumps(request)
         logger.debug(
             f"bedrock.invoke_model: model={model_id}, "
@@ -421,7 +418,7 @@ class TopDownSummarizer:
             # threads when summarization.concurrency > 1, and TokenUsage.add()
             # does a non-atomic read-modify-write on the shared by_model dict.
             try:
-                if "qwen" in model_id.lower():
+                if is_openai_invoke_model(model_id):
                     usage_delta = from_openai_invoke(response_body, model_id)
                 else:
                     usage_delta = from_anthropic_invoke(response_body, model_id)
@@ -438,10 +435,12 @@ class TopDownSummarizer:
             # InvokeModel API has different response formats based on the model.
             # stop_reason is normalized to the Anthropic vocabulary ("max_tokens",
             # "refusal", "end_turn", ...) so callers can detect output truncation.
-            if "qwen" in model_id.lower():
+            if is_openai_invoke_model(model_id):
                 text = response_body["choices"][0]["message"]["content"]
                 finish = response_body["choices"][0].get("finish_reason")
                 stop_reason = "max_tokens" if finish == "length" else finish
+                if text is None and stop_reason == "max_tokens":
+                    text = ""
             else:
                 text = None
                 stop_reason = response_body.get("stop_reason")

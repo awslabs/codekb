@@ -220,10 +220,12 @@ def from_openai_invoke(response_body: Dict[str, Any], model_id: str) -> TokenUsa
     """
     usage = TokenUsage()
     u = (response_body or {}).get("usage", {}) or {}
+    details = u.get("completion_tokens_details", {}) or {}
     usage.add(
         model_id,
         input=u.get("prompt_tokens", 0),
         output=u.get("completion_tokens", 0),
+        thinking=details.get("reasoning_tokens", 0) if isinstance(details, dict) else 0,
     )
     return usage
 

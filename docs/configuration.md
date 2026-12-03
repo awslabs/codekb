@@ -63,8 +63,9 @@ For sign-in settings, see [Deploying to AWS → Sign-in](deployment.md#sign-in).
 
 ## Models
 
-CodeKB sends every generation request using the Anthropic Messages format. The
-supported path is Claude; the default is Claude Opus 4.6:
+CodeKB supports Claude's Anthropic Messages format and the OpenAI-compatible
+`InvokeModel` format used by Amazon Ergo. The default remains Claude
+Opus 4.6:
 
 ```bash
 CODEKB_BEDROCK_MODEL_ID=us.anthropic.claude-opus-4-6-v1
@@ -72,9 +73,19 @@ CODEKB_BEDROCK_MODEL_ID=us.anthropic.claude-opus-4-6-v1
 
 Use an inference-profile prefix (`us.`, `eu.`, `apac.`) available from
 `CODEKB_BEDROCK_REGION`. Other Claude models can have different token limits and
-accepted thinking settings. CodeKB can parse Qwen-style responses, but the
-repository doesn't contain an end-to-end Qwen invocation test, so treat that path
-as experimental rather than supported.
+accepted thinking settings. To use Amazon Ergo from a US Region:
+
+```bash
+CODEKB_BEDROCK_MODEL_ID=us.amazon.ergo-1.0
+CODEKB_BEDROCK_REGION=us-west-2
+CODEKB_BUSINESS_CONTEXT_MAX_TOKENS=8192
+```
+
+Ergo always reasons, requires at least 8,192 output tokens, and does not accept
+Claude thinking types. Leave `CODEKB_LLM_THINKING` unset (or
+`model_default`); use `CODEKB_LLM_EFFORT` when reasoning effort is needed.
+Qwen remains experimental because the repository does not contain a live
+end-to-end Qwen invocation test.
 
 `CODEKB_BEDROCK_MAX_TOKENS` (65,000 in `.env.example`) must not exceed the
 selected model's output limit. For example, a model capped at 64,000 requires a

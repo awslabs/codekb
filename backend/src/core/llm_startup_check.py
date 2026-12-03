@@ -26,7 +26,7 @@ from .config import get_config, require_config
 from .llm_settings import (
     LlmSettings,
     Workload,
-    anthropic_request_fields,
+    invoke_model_request,
     legacy_setting_warnings,
     resolve,
     settings_error_from_bedrock,
@@ -85,11 +85,7 @@ def _workload_enabled(workload: Workload) -> bool:
 
 
 def _probe_request(settings: LlmSettings) -> Dict[str, Any]:
-    return {
-        "anthropic_version": "bedrock-2023-05-31",
-        **anthropic_request_fields(settings),
-        "messages": [{"role": "user", "content": _PROBE_PROMPT}],
-    }
+    return invoke_model_request(settings, _PROBE_PROMPT)
 
 
 def _default_client() -> Any:
@@ -127,7 +123,7 @@ def probe_llm_settings(
     for settings in settings_list:
         if not _workload_enabled(settings.workload):
             continue
-        key = (settings.model_id, json.dumps(anthropic_request_fields(settings), sort_keys=True))
+        key = (settings.model_id, json.dumps(_probe_request(settings), sort_keys=True))
         groups.setdefault(key, []).append(settings)
     if not groups:
         return
