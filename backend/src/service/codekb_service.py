@@ -51,6 +51,7 @@ from .errors import (
     SpaceBusyError,
     SpaceNotFoundError,
 )
+from .archive_limits import check_entry_count
 from .pipeline_pool import PipelineSlot, pipeline_pool
 
 # The local source cache — its root path, its scratch-directory conventions, and
@@ -566,7 +567,9 @@ def _is_git_dir_member(name: str) -> bool:
     return ".git" in Path(name).parts
 
 
-def safe_extract_zip(zf: zipfile.ZipFile, dest: Path, max_extract_bytes: int) -> None:
+def safe_extract_zip(
+    zf: zipfile.ZipFile, dest: Path, max_extract_bytes: int, max_entries: int = 0
+) -> None:
     """Extract a zip archive into ``dest``, rejecting members that escape it.
 
     A substring check for ``".."`` is not sufficient: it misses drive-letter
@@ -588,8 +591,10 @@ def safe_extract_zip(zf: zipfile.ZipFile, dest: Path, max_extract_bytes: int) ->
         ValueError: if any member is unsafe, or if the archive's total
             uncompressed size exceeds ``max_extract_bytes`` (a non-positive
             value disables that check). The message is suitable for surfacing
-            to the uploader.
+            to the uploader. ``max_entries`` limits the number of archive
+            entries in the same way (default 0: no limit).
     """
+    check_entry_count(len(zf.infolist()), max_entries)
     dest.mkdir(parents=True, exist_ok=True)
     dest_root = os.path.realpath(dest)
     prefix = dest_root.rstrip(os.sep) + os.sep
@@ -1781,7 +1786,12 @@ class CodeKBService:
         try:
             zip_path.write_bytes(zip_bytes)
             with zipfile.ZipFile(zip_path, "r") as zf:
-                safe_extract_zip(zf, source_dir, self._max_extract_bytes())
+                safe_extract_zip(
+                    zf,
+                    source_dir,
+                    self._max_extract_bytes(),
+                    int(get_config("storage.s3.max_zip_entries") or 0),
+                )
         except (zipfile.BadZipFile, ValueError) as e:
             logger.warning(
                 f"[worker] Rejected upload for space '{space_id}' "
