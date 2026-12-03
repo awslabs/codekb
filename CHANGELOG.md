@@ -13,6 +13,11 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Changed
+
+- `POST /spaces/upload` now rejects a `space_id` that is not 1 to 63 lowercase letters, digits or dashes
+  with HTTP 400. This is the form every generated id already has, so existing spaces are not affected.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added

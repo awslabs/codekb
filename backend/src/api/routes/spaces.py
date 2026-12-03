@@ -19,6 +19,7 @@ from ...service.codekb_service import (
 )
 from ...core.logging_utils import get_logger
 from ...core.language_directive import MAX_LANGUAGE_SETTING_LENGTH
+from ...core.space_ids import is_valid_space_id
 from ...authz.startup import require_authorization
 from ...service.codekb_service import CodeKBService
 from ..auth import current_auth_context, require_current_user
@@ -238,6 +239,8 @@ async def start_upload_analysis(body: StartUploadAnalysisRequest, request: Reque
     user = require_current_user(request)
     if not zip_upload_enabled():
         raise HTTPException(status_code=403, detail="Zip upload is disabled on this instance.")
+    if not is_valid_space_id(body.space_id):
+        raise HTTPException(status_code=400, detail="Invalid space_id.")
     codekb_service = CodeKBService.instance()
     try:
         result = codekb_service.start_upload_analysis(
