@@ -13,6 +13,11 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Added
+
+- `npm test` in `infra/cdk` now runs CDK assertions with Node's built-in test runner (no new
+  dependency). The first test file covers `ServiceStack`.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
