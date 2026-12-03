@@ -257,7 +257,6 @@ class GoParser(BaseLanguageParser):
         """Extract a single type specification."""
         try:
             type_name = None
-            type_kind = None
 
             # Extract type name
             for child in node.children:
@@ -268,21 +267,15 @@ class GoParser(BaseLanguageParser):
             if not type_name:
                 return None
 
-            # Determine type kind
-            for child in node.children:
-                if child.type == "struct_type":
-                    type_kind = ComponentType.CLASS
-                    break
-                elif child.type == "interface_type":
-                    type_kind = ComponentType.INTERFACE
-                    break
-                elif child.type in ["type_identifier", "pointer_type", "slice_type", "map_type"]:
-                    # Type alias - treat as a constant for now
-                    type_kind = ComponentType.CONSTANT
-                    break
-
-            if not type_kind:
-                # Default to constant if we can't determine
+            # Classify by the spec's `type` field; the name is also a
+            # `type_identifier` child, so scanning children finds it first.
+            type_node = node.child_by_field_name("type")
+            if type_node is not None and type_node.type == "struct_type":
+                type_kind = ComponentType.CLASS
+            elif type_node is not None and type_node.type == "interface_type":
+                type_kind = ComponentType.INTERFACE
+            else:
+                # Defined types, func types, etc.: treat as a constant for now
                 type_kind = ComponentType.CONSTANT
 
             component_id = self.make_id(file_path, type_name, parent_component)
