@@ -196,6 +196,7 @@ export interface RecurringTokenUsage {
 
 export interface SpaceTokenUsage {
   space_creation?: TokenUsage;
+  space_resume?: RecurringTokenUsage;
   space_overview?: RecurringTokenUsage;
   space_refresh?: RecurringTokenUsage;
 }
@@ -219,6 +220,7 @@ export interface AnalysisStatus {
   summarize_total?: number;
   summarize_done?: number;
   summarize_percent?: number;
+  can_resume_summarization?: boolean;
   /** Written only by older refresh code; the next completed refresh clears it. */
   refresh_warning?: string | null;
   space_overview_docs?: SpaceOverviewDoc[];
@@ -457,6 +459,9 @@ export const api = {
 
   refreshSpace: (id: string) =>
     request<Record<string, any>>(`/spaces/${id}/refresh`, { method: "POST" }),
+
+  resumeSummarization: (id: string) =>
+    request(`/spaces/${id}/resume-summarization`, { method: "POST" }),
 
   getStatus: (id: string) => request<AnalysisStatus>(`/spaces/${id}/status`),
 

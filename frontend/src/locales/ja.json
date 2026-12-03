@@ -846,6 +846,9 @@
     "backToSpaces": "スペース一覧に戻る",
     "analysisFailed": "解析に失敗しました",
     "analysisFailedBody": "解析パイプラインでエラーが発生しました。詳細はサービスのログを確認するか、スペースをもう一度作成してください。",
+    "resumeSummarization": "要約を再開",
+    "resumeSummarizationNote": "保存済みの要約は再インデックスせず、未完了の要約だけを再試行します。",
+    "errResumeSummarization": "要約を再開できませんでした: {{message}}",
     "spaceNotFound": "スペースが見つかりません",
     "refreshSnapshotNote": "最後にインデックスしたスナップショットを表示しています{{commit}}。差分更新がコミットされるまで、セマンティック検索の結果が不完全になる場合があります。",
     "summarizedChanged": "変更された {{total}} 件中 {{done}} 件の関数を要約済み",
@@ -1016,6 +1019,7 @@
     },
     "tokenOp": {
       "space_creation": "スペースの作成",
+      "space_resume": "要約の再開",
       "space_overview": "スペース概要",
       "space_refresh": "スペースの差分更新"
     },

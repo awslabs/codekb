@@ -39,8 +39,15 @@
 - It can't be deleted while marked `ANALYZING`, `SUMMARIZING` or `REFRESHING`.
   On the first detailed status check after 12 hours without progress
   (`CODEKB_SUMMARIZATION_FAIL_AFTER_STALE_S`), CodeKB marks it failed. Then retry
-  a failed refresh with **Refresh space**, or delete a failed analysis and create
-  the space again.
+  a failed refresh with **Refresh space**. If an initial analysis failed before
+  saving, create the space again.
+
+**Initial summarization failed after analysis was saved**
+- Choose **Resume summarization** on the failed space page. CodeKB reuses saved
+  summaries and vectors, and generates and embeds only missing components.
+  Resume usage is shown separately from initial creation in token consumption.
+- This action is available when summarization was the only failed step and
+  source acquisition, analysis, and saving completed.
 
 **The container can't find AWS credentials, or they expire**
 - Check from the host first: `aws sts get-caller-identity`.

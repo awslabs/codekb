@@ -89,6 +89,7 @@ export default function SpaceDetail() {
 
   // Refresh
   const [refreshing, setRefreshing] = useState(false);
+  const [resuming, setResuming] = useState(false);
   // System-wide exclusion patterns, to warn before refreshing a space whose
   // own (immutable) patterns differ from them.
   const [systemPatterns, setSystemPatterns] = useState<string[] | null>(null);
@@ -214,6 +215,25 @@ export default function SpaceDetail() {
       showError(msg);
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  const handleResumeSummarization = async () => {
+    if (!spaceId || resuming) return;
+    setResuming(true);
+    setFlash([]);
+    try {
+      await api.resumeSummarization(spaceId);
+      setStatus((previous) => previous?.space_id === spaceId
+        ? { ...previous, status: "SUMMARIZING", current_step: "summarize", error: undefined }
+        : previous);
+      const current = await loadStatus();
+      if (current && hasReadableSnapshot(current.status)) await loadSpace();
+    } catch (e: any) {
+      showError(e instanceof ApiError && e.isAuthz ? e.displayMessage :
+        t("spaceDetail.errResumeSummarization", { message: e.message }));
+    } finally {
+      setResuming(false);
     }
   };
 
@@ -734,17 +754,25 @@ export default function SpaceDetail() {
           description={status?.space_name ? spaceId : undefined}
           actions={<SpaceBetween direction="horizontal" size="xs">
             <Button onClick={() => navigate("/")}>{t("spaceDetail.backToSpaces")}</Button>
-            <Button onClick={() => setDeleteVisible(true)}>{t("spaceDetail.delete")}</Button>
+            <Button disabled={resuming} onClick={() => setDeleteVisible(true)}>{t("spaceDetail.delete")}</Button>
+            {status?.can_resume_summarization && (
+              <Button variant="primary" loading={resuming} onClick={handleResumeSummarization}>
+                {t("spaceDetail.resumeSummarization")}
+              </Button>
+            )}
           </SpaceBetween>}>
           {status?.space_name || spaceId}
         </Header>
         <Container header={<Header variant="h2">{t("spaceDetail.analysisFailed")}</Header>}>
           <SpaceBetween size="m">
+            {status?.can_resume_summarization && (
+              <Box variant="p">{t("spaceDetail.resumeSummarizationNote")}</Box>
+            )}
             {status?.error ? (
               <Box variant="p">
                 <span style={{ whiteSpace: "pre-wrap" }}>{status.error}</span>
               </Box>
-            ) : (
+            ) : !status?.can_resume_summarization && (
               <Box variant="p">
                 {t("spaceDetail.analysisFailedBody")}
               </Box>
@@ -1507,12 +1535,13 @@ interface TokenUsageRow extends UsagePart {
   detail?: string;
 }
 
-type TokenOp = "space_creation" | "space_overview" | "space_refresh";
+type TokenOp = "space_creation" | "space_resume" | "space_overview" | "space_refresh";
 
-const ALL_TOKEN_OPS: TokenOp[] = ["space_creation", "space_overview", "space_refresh"];
+const ALL_TOKEN_OPS: TokenOp[] = ["space_creation", "space_resume", "space_overview", "space_refresh"];
 
 const TOKEN_OP_LABELS: Record<TokenOp, string> = {
   space_creation: "spaceDetail.tokenOp.space_creation",
+  space_resume: "spaceDetail.tokenOp.space_resume",
   space_overview: "spaceDetail.tokenOp.space_overview",
   space_refresh: "spaceDetail.tokenOp.space_refresh",
 };
@@ -1567,6 +1596,7 @@ function buildTokenRows(
 
   pushRecent(usage?.space_overview, "space_overview", "ov");
   pushRecent(usage?.space_refresh, "space_refresh", "rf");
+  pushRecent(usage?.space_resume, "space_resume", "resume");
 
   // Most recent first; undated rows sort last.
   return rows.sort((a, b) => (b.when ?? "").localeCompare(a.when ?? ""));
@@ -1607,7 +1637,7 @@ function fmtWhenShort(iso?: string): string | undefined {
   );
 }
 
-const RECURRING_TOKEN_OPS = ["space_overview", "space_refresh"] as const;
+const RECURRING_TOKEN_OPS = ["space_overview", "space_refresh", "space_resume"] as const;
 
 /** Tokens of every run. The rows list only each operation's newest runs. */
 function lifetimeTokenTotals(
