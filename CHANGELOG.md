@@ -18,6 +18,11 @@ infrastructure together.
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
 
+### Changed
+
+- `POST /spaces/upload` now rejects a `space_id` that is not 1 to 63 lowercase letters, digits or dashes
+  with HTTP 400. This is the form every generated id already has, so existing spaces are not affected.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
