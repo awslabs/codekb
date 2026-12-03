@@ -329,6 +329,14 @@ summarization:
   # Open the circuit and abort the run after this many consecutive Bedrock call
   # failures, instead of grinding through every remaining component. 0 disables.
   circuit_breaker_threshold: 5
+  # A throttled Bedrock call (ThrottlingException and similar) is not a failure:
+  # it waits and retries up to this many times (so up to N+1 attempts) before it
+  # counts toward circuit_breaker_threshold. 0 = no retry; each throttle counts once.
+  throttle_max_retries: 5
+  # Retry delay: exponential from this ceiling (doubling each retry), capped at
+  # throttle_backoff_max_s, with full jitter. Worst case about 62s of waiting per call.
+  throttle_backoff_base_s: 2.0
+  throttle_backoff_max_s: 60.0
   # Parallel LLM calls within a depth level. 1 = serial. Higher values speed
   # up summarization but increase Bedrock load. Override: CODEKB_SUMMARIZATION_CONCURRENCY.
   concurrency: 40

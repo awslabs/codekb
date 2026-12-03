@@ -21,6 +21,7 @@ from ..core.prompt_spotlighting import (
 )
 from ..core.bedrock_guardrail import GuardrailTarget, get_guardrail_kwargs
 from ..core.circuit_breaker import CircuitBreaker
+from .throttle import ProviderThrottled, backoff_delay, is_throttle
 from ..core.language_directive import LanguageDirective, resolve_language_directive
 from ..core.llm_settings import (
     Workload,
@@ -206,6 +207,16 @@ class TopDownSummarizer:
         self._circuit_breaker = CircuitBreaker(
             int(require_config("summarization.circuit_breaker_threshold"))
         )
+        # A throttled invoke_model is retried with backoff before it counts
+        # against the breaker. 0 retries == each throttle counts once.
+        self._throttle_max_retries = max(
+            0, int(require_config("summarization.throttle_max_retries"))
+        )
+        self._throttle_backoff_base_s = float(
+            require_config("summarization.throttle_backoff_base_s")
+        )
+        self._throttle_backoff_max_s = float(require_config("summarization.throttle_backoff_max_s"))
+        self._sleep = time.sleep
         # First guardrail reason observed by _should_stop(); surfaced as
         # stats["stopped_early"]. None == ran to completion.
         self._stop_reason: str | None = None
@@ -403,11 +414,7 @@ class TopDownSummarizer:
             )
         t0 = time.perf_counter()
         try:
-            response = self._get_bedrock_client().invoke_model(
-                modelId=model_id,
-                body=body,
-                **get_guardrail_kwargs(GuardrailTarget.BOTO3_INVOKE_MODEL),
-            )
+            response = self._invoke_with_throttle_retry(model_id, body)
             response_body_str = response["body"].read()
             elapsed_ms = (time.perf_counter() - t0) * 1000
             logger.debug(
@@ -474,7 +481,41 @@ class TopDownSummarizer:
                 f"model={model_id}, region={self._bedrock_region}: {e}",
                 exc_info=True,
             )
+            if isinstance(e, ProviderThrottled):
+                raise
             raise RuntimeError(f"Bedrock call failed: {e}")
+
+    def _invoke_with_throttle_retry(self, model_id: str, body: str) -> Dict[str, Any]:
+        """invoke_model, waiting and retrying while Bedrock throttles.
+
+        A throttle that is absorbed never reaches the circuit breaker. When the
+        retries are used up (or the run is stopping) it raises ProviderThrottled,
+        which the caller counts as one breaker failure. Other errors propagate.
+        """
+        attempt = 0
+        while True:
+            try:
+                return self._get_bedrock_client().invoke_model(
+                    modelId=model_id,
+                    body=body,
+                    **get_guardrail_kwargs(GuardrailTarget.BOTO3_INVOKE_MODEL),
+                )
+            except Exception as e:
+                if not is_throttle(e):
+                    raise
+                if attempt >= self._throttle_max_retries or self._should_stop():
+                    raise ProviderThrottled(
+                        f"Bedrock still throttling after {attempt} retries: {e}"
+                    ) from e
+                delay = backoff_delay(
+                    attempt, self._throttle_backoff_base_s, self._throttle_backoff_max_s
+                )
+                logger.warning(
+                    f"bedrock.invoke_model throttled; retry {attempt + 1}/"
+                    f"{self._throttle_max_retries} in {delay:.1f}s"
+                )
+                self._sleep(delay)
+                attempt += 1
 
     @staticmethod
     def _recover_truncated_json(json_str: str) -> Dict[str, str] | None:

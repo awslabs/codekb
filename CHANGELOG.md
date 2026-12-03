@@ -13,6 +13,15 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Fixed
+
+- Summarization no longer stops after five Bedrock `ThrottlingException`
+  responses in a row. A throttled call now waits and retries with backoff
+  (`summarization.throttle_max_retries`, `throttle_backoff_base_s`,
+  `throttle_backoff_max_s`); it counts toward
+  `summarization.circuit_breaker_threshold` only if it is still throttled after
+  the retries.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
