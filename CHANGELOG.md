@@ -13,6 +13,11 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Added
+
+- The Codebase tab shows whether low-business-relevance components were set to
+  be omitted from AI summarization when the space was created.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
