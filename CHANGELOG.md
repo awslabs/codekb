@@ -13,6 +13,12 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Fixed
+
+- Go parser: structs are now indexed as `class` and interfaces as `interface`; they were all
+  indexed as `constant`. Re-analyse or refresh a space to pick this up; component ids do not
+  change.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
