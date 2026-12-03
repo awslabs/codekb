@@ -14,6 +14,7 @@ from src.core.llm_settings import (
     LlmSettings,
     Workload,
     anthropic_request_fields,
+    invoke_model_request,
     max_tokens_error,
     resolve,
     settings_error_from_bedrock,
@@ -23,6 +24,7 @@ from src.core.logging_utils import ConfigurationError
 OPUS_46 = "us.anthropic.claude-opus-4-6-v1"
 SONNET_55 = "eu.anthropic.claude-sonnet-5-5"
 HAIKU_55 = "eu.anthropic.claude-haiku-5-5"
+ERGO = "us.amazon.ergo-1.0"
 
 _LLM_ENV_PREFIXES = (
     "CODEKB_LLM_",
@@ -163,6 +165,12 @@ class TestValidation:
         with pytest.raises(ConfigurationError, match="budget_tokens"):
             resolve(Workload.SUMMARIZATION)
 
+    def test_ergo_requires_at_least_8192_output_tokens(self, load):
+        load(CODEKB_SUMMARIZATION_MODEL_ID=ERGO, CODEKB_SUMMARIZATION_MAX_TOKENS="2048")
+
+        with pytest.raises(ConfigurationError, match="at least 8192 for Amazon Ergo"):
+            resolve(Workload.SUMMARIZATION)
+
 
 class TestRequestFields:
     def _settings(self, **kwargs) -> LlmSettings:
@@ -207,6 +215,20 @@ class TestRequestFields:
         fields = anthropic_request_fields(self._settings(thinking="enabled", budget_tokens=10000))
         assert fields["thinking"] == {"type": "enabled", "budget_tokens": 10000}
         assert fields["max_tokens"] == 10000 + 1024
+
+    def test_ergo_uses_openai_compatible_invoke_body(self):
+        settings = LlmSettings(
+            Workload.SUMMARIZATION,
+            model_id=ERGO,
+            max_tokens=128000,
+            effort="medium",
+        )
+
+        assert invoke_model_request(settings, "prompt") == {
+            "messages": [{"role": "user", "content": "prompt"}],
+            "max_tokens": 128000,
+            "reasoning_effort": "medium",
+        }
 
 
 class TestBedrockErrors:
@@ -500,6 +522,14 @@ class TestStrandsKwargs:
         assert kwargs["additional_request_fields"] == {
             "thinking": {"type": "adaptive", "display": "summarized"}
         }
+
+    def test_ergo_effort_uses_openai_field(self, load):
+        from src.core.llm_settings import strands_model_kwargs
+
+        load(CODEKB_CHAT_MODEL_ID=ERGO, CODEKB_CHAT_EFFORT="low")
+        kwargs = strands_model_kwargs(resolve(Workload.CHAT))
+
+        assert kwargs["additional_request_fields"] == {"reasoning_effort": "low"}
 
     def test_chat_agent_uses_chat_settings(self, load, monkeypatch):
         import src.agent.codekb_agent as agent_module
