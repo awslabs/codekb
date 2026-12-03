@@ -32,7 +32,8 @@ from urllib.parse import unquote, urlparse
 from botocore.exceptions import ClientError
 
 from ..analysis.orchestrator import AnalysisOrchestrator, AnalysisContext
-from ..analysis.git_ops import redact_git_url, run_git
+from ..analysis.git_ops import stall_seconds, redact_git_url, run_git
+from ..analysis.git_stall import run_git_with_stall
 from ..persistence.knowledge_base_manager import KnowledgeBaseManager
 from ..core.config import ConfigError, get_config, require_config
 from ..core.file_utils import LEGACY_DEFAULT_EXCLUDE_PATTERNS, discard_directory
@@ -1680,11 +1681,23 @@ class CodeKBService:
         branch_desc = branch if branch else "default"
         logger.info(f"[worker] Cloning {git_url} (branch={branch_desc}) into {source_dir}")
 
-        cmd = ["git", "clone", "--depth", "1"]
+        cmd = ["git", "clone", "--progress", "--depth", "1"]
         if branch:
             cmd += ["--branch", branch]
         cmd += ["--", git_url, str(source_dir)]
-        result = run_git(cmd, capture_output=True, text=True, timeout=300, env=git_env)
+        stall_s = stall_seconds(None)
+        try:
+            result = run_git_with_stall(cmd, stall_s=stall_s, env=git_env)
+        except subprocess.TimeoutExpired:
+            logger.error(f"[worker] Clone stalled: no data for {stall_s:g}s")
+            self._update_pipeline_status(
+                space_id,
+                "FAILED",
+                "clone",
+                "failed",
+                extra={"error": f"Git clone stalled: no data received for {stall_s:g} seconds"},
+            )
+            return None
         if result.returncode != 0:
             error_msg = result.stderr.strip() or "git clone failed"
             logger.error(f"[worker] Clone failed: {error_msg}")
