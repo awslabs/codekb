@@ -13,6 +13,11 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Added
+
+- Korean UI (`ko`) in the language switcher, and Korean as an output language
+  for generated descriptions and the Space Overview.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
