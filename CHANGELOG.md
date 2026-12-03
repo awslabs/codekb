@@ -18,6 +18,12 @@ infrastructure together.
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
 
+### Fixed
+
+- The UI no longer shows "[object Object]" when the API rejects a request with a
+  validation error; it shows the field and the message (for example
+  `git_url: Field required`).
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
