@@ -14,6 +14,7 @@ import { initReactI18next } from "react-i18next";
 
 import en from "../locales/en.json";
 import ja from "../locales/ja.json";
+import ko from "../locales/ko.json";
 import {
   DEFAULT_LANGUAGE,
   SUPPORTED_LANGUAGE_CODES,
@@ -78,6 +79,7 @@ void i18next.use(initReactI18next).init({
   resources: {
     en: { translation: en },
     ja: { translation: ja },
+    ko: { translation: ko },
   },
   lng: resolveInitialLanguage(),
   fallbackLng: DEFAULT_LANGUAGE, // Missing keys fall back to English.
