@@ -13,6 +13,12 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Fixed
+
+- Python parser: `parameters` now includes parameters with type annotations, annotated defaults and
+  `*args` / `**kwargs`; previously only plain and untyped-default parameters were recorded. Existing
+  spaces pick this up on re-analysis; component ids do not change.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
