@@ -338,8 +338,15 @@ summarization:
   throttle_backoff_base_s: 2.0
   throttle_backoff_max_s: 60.0
   # Parallel LLM calls within a depth level. 1 = serial. Higher values speed
-  # up summarization but increase Bedrock load. Override: CODEKB_SUMMARIZATION_CONCURRENCY.
+  # up summarization but increase Bedrock load. With adaptive_concurrency this is
+  # the ceiling and the starting level. Override: CODEKB_SUMMARIZATION_CONCURRENCY.
   concurrency: 40
+  # Lower the number of Bedrock calls in flight when Bedrock throttles (halve, at
+  # most once per 5s) and raise it by one after `level` clean calls, up to
+  # concurrency. A run that is never throttled stays at concurrency. false = fixed.
+  adaptive_concurrency: true
+  # Floor for adaptive_concurrency.
+  min_concurrency: 1
   # Stale in-progress detection thresholds (seconds), used by get_analysis_status.
   # warn: soft "taking longer than usual" message; the status is kept. Also the
   # interval at which the process logs "Pipeline still running" for any

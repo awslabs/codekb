@@ -21,6 +21,7 @@ from ..core.prompt_spotlighting import (
 )
 from ..core.bedrock_guardrail import GuardrailTarget, get_guardrail_kwargs
 from ..core.circuit_breaker import CircuitBreaker
+from .adaptive_concurrency import AdaptiveLimiter
 from .throttle import ProviderThrottled, backoff_delay, is_throttle
 from ..core.language_directive import LanguageDirective, resolve_language_directive
 from ..core.llm_settings import (
@@ -154,6 +155,9 @@ class TopDownSummarizer:
     ProgressCallback = Callable[[int, int], None]
     _MAX_BEDROCK_API_ATTEMPTS = 2
 
+    # None == fixed concurrency (adaptive_concurrency: false).
+    _limiter: AdaptiveLimiter | None = None
+
     def __init__(
         self,
         space_path: str,
@@ -241,6 +245,10 @@ class TopDownSummarizer:
         # sees its (deeper) callees' descriptions before it runs — identical
         # inputs/outputs, just concurrent.
         self._concurrency = max(1, int(require_config("summarization.concurrency")))
+        if require_config("summarization.adaptive_concurrency"):
+            floor = max(1, int(require_config("summarization.min_concurrency")))
+            floor = min(floor, self._concurrency)
+            self._limiter = AdaptiveLimiter(self._concurrency, floor, self._concurrency)
         # Guards the shared description/indexed caches and stats counters when
         # running with concurrency > 1.
         self._lock = threading.Lock()
@@ -485,6 +493,26 @@ class TopDownSummarizer:
                 raise
             raise RuntimeError(f"Bedrock call failed: {e}")
 
+    def _invoke_model_once(self, model_id: str, body: str) -> Dict[str, Any]:
+        """One invoke_model call, holding a concurrency slot only while it runs."""
+        client = self._get_bedrock_client()
+        if self._limiter is None:
+            return client.invoke_model(
+                modelId=model_id,
+                body=body,
+                **get_guardrail_kwargs(GuardrailTarget.BOTO3_INVOKE_MODEL),
+            )
+        with self._limiter.slot():
+            response = client.invoke_model(
+                modelId=model_id,
+                body=body,
+                **get_guardrail_kwargs(GuardrailTarget.BOTO3_INVOKE_MODEL),
+            )
+        metadata = response.get("ResponseMetadata") if isinstance(response, dict) else None
+        attempts = metadata.get("RetryAttempts", 0) if isinstance(metadata, dict) else 0
+        self._limiter.on_success(retried=bool(attempts))
+        return response
+
     def _invoke_with_throttle_retry(self, model_id: str, body: str) -> Dict[str, Any]:
         """invoke_model, waiting and retrying while Bedrock throttles.
 
@@ -495,14 +523,12 @@ class TopDownSummarizer:
         attempt = 0
         while True:
             try:
-                return self._get_bedrock_client().invoke_model(
-                    modelId=model_id,
-                    body=body,
-                    **get_guardrail_kwargs(GuardrailTarget.BOTO3_INVOKE_MODEL),
-                )
+                return self._invoke_model_once(model_id, body)
             except Exception as e:
                 if not is_throttle(e):
                     raise
+                if self._limiter is not None:
+                    self._limiter.on_throttle()
                 if attempt >= self._throttle_max_retries or self._should_stop():
                     raise ProviderThrottled(
                         f"Bedrock still throttling after {attempt} retries: {e}"
