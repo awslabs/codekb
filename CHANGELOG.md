@@ -13,6 +13,12 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Changed
+
+- A scan that reaches `analysis.max_files_per_directory` now keeps counting the source files it leaves
+  out and logs `Analyzing X of Y source files`, instead of stopping silently at the cap. The files
+  that are analysed are the same as before.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
