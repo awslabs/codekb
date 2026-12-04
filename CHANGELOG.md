@@ -18,6 +18,14 @@ infrastructure together.
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
 
+### Fixed
+
+- Deleting a space no longer reports success when S3 refuses to delete some of
+  its objects. `DeleteObjects` returns HTTP 200 with a per-key `Errors` list in
+  that case, which was ignored, so the space could disappear from the listing
+  while objects remained in the bucket. The delete now fails, the space is kept
+  with status `FAILED`, and the delete can be retried.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
