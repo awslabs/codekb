@@ -52,6 +52,7 @@ from .errors import (
     SpaceNotFoundError,
 )
 from .pipeline_pool import PipelineSlot, pipeline_pool
+from .vector_keys import vector_key_in_space
 
 # The local source cache — its root path, its scratch-directory conventions, and
 # the startup sweep — lives in source_provider, which owns that cache end to end.
@@ -3278,6 +3279,8 @@ class CodeKBService:
 
     def get_vector_description(self, space_id: str, component_id: str) -> str | None:
         """Fetch the AI-generated description from the vector store for a component."""
+        if not vector_key_in_space(space_id, component_id):
+            return None
         try:
             from ..vector.s3_vectors_client import S3VectorsClient
 
@@ -3300,6 +3303,7 @@ class CodeKBService:
         have a stored description; ids without one are omitted. Returns ``{}`` on
         error so the caller degrades to the catalog heuristic.
         """
+        component_ids = [i for i in component_ids if vector_key_in_space(space_id, i)]
         if not component_ids:
             return {}
         try:
