@@ -50,6 +50,7 @@ For sign-in settings, see [Deploying to AWS → Sign-in](deployment.md#sign-in).
 | `CODEKB_ZIP_UPLOAD_ENABLED` | `true` | You want Git URLs only |
 | `CODEKB_OVERVIEW_GENERATION_ENABLED` | `true` | You want to stop users generating Space and Hyperspace Overviews |
 | `CODEKB_EXCLUDE_PATTERNS_EXTRA` | unset | You want to skip more files, e.g. `*.min.js,vendor/`. See [the FAQ](faq.md#how-do-exclusion-patterns-work) |
+| `CODEKB_GIT_STALL_SECONDS` | `300` | Seconds with no output from git before a clone or fetch is killed. Raise it if a very large repository goes quiet for longer; there is no limit on total time |
 | `CODEKB_SUMMARIZATION_CONCURRENCY` | `40` in `.env.example`, `1` if unset | Analysis is slow (raise it) or Bedrock throttles (lower it) |
 | `CODEKB_PIPELINE_POOL_SIZE` | `32` | Background jobs one process runs at once. Further job requests get HTTP 429. Lower it if memory runs out |
 | `CODEKB_MAX_CACHED_SPACES` | `50` | Spaces kept in memory. Lower it when large spaces consume too much memory |

@@ -510,6 +510,7 @@ class ConfigurationManager(IConfigurationManager):
     # Mapping of environment variables to config dot-paths
     _ENV_OVERRIDES: Dict[str, str] = {
         "CODEKB_EXCLUDE_PATTERNS_EXTRA": "analysis.exclude_patterns",
+        "CODEKB_GIT_STALL_SECONDS": "analysis.git_stall_seconds",
         "CODEKB_STORAGE_BACKEND": "storage.backend",
         "CODEKB_S3_BUCKET": "storage.s3.bucket_name",
         "CODEKB_S3_REGION": "storage.s3.region",
@@ -607,6 +608,7 @@ class ConfigurationManager(IConfigurationManager):
         "CODEKB_BEDROCK_READ_TIMEOUT",
         "CODEKB_BEDROCK_REASONING_BUDGET_TOKENS",
         "CODEKB_LOG_PAYLOAD_MAX",
+        "CODEKB_GIT_STALL_SECONDS",
         "CODEKB_S3_READ_TIMEOUT",
         "CODEKB_S3_VECTORS_DEFAULT_TOP_K",
         "CODEKB_SUMMARIZATION_CONCURRENCY",
