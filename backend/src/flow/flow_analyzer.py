@@ -2117,10 +2117,11 @@ class FlowAnalyzer(IFlowAnalyzer):
     ) -> Optional[Dict[str, Any]]:
         """Recursively build call graph with source code.
 
-        `file_lines` caches one read of each source file for the duration
-        of a single top-level call, so repeated nodes from the same file
-        don't re-read it.
+        file_lines holds the lines of every file already read in this build, so a
+        file with many components in the graph is read once instead of once each.
         """
+        if file_lines is None:
+            file_lines = {}
         if max_depth <= 0 or component_id in visited:
             return None
 
