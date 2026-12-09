@@ -19,6 +19,11 @@ itself. What is not flagged:
   instead of blocking by itself. This does not check what the coroutine does
   inside; see ``CodeKBService.delete_space``.
 
+Known limit: only the body of an ``async def`` is examined. A synchronous helper
+function that an ``async def`` calls is not followed, so a service call inside such
+a helper runs on the loop without being reported. For example, ``async def tool():
+_helper(svc)`` with ``def _helper(svc): svc.get_vector_description(...)`` passes.
+
 No method name is exempt. A handler that awaits a cache warm-up and then calls
 the service is still flagged, because the call after the warm-up can still read
 from S3 or the vector store.
