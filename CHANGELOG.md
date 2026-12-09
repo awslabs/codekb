@@ -13,6 +13,11 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Added
+
+- The agent chat has a Stop button while a response is streaming. It cancels the
+  request, keeps the partial answer in the conversation, and re-enables the prompt.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
