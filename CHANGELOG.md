@@ -18,6 +18,14 @@ infrastructure together.
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
 
+### Fixed
+
+- One very long expression (for example an operator chain with several hundred
+  terms) no longer makes the parser skip every component of its file. Only that
+  expression is skipped and named, with its line, in the file's `parse_errors`;
+  the rest of the file is indexed. A file whose declarations or blocks nest past
+  `analysis.max_ast_depth` is still refused as a whole.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
@@ -56,6 +64,7 @@ infrastructure together.
   a round makes no progress. Packed call-graph context uses a compact JSON
   format. Replaces `summarization.max_input_chars`.
 - Raised the Bedrock output cap (`CODEKB_BEDROCK_MAX_TOKENS`) to 128000.
+
 
 ### Fixed
 
@@ -116,6 +125,7 @@ infrastructure together.
 - Authorization allow decisions log at DEBUG; denies stay at INFO.
 - Upgraded `aws-opentelemetry-distro` to 0.24.0.
 - Bumped frontend dependencies (vite, react-router, katex, mermaid).
+
 
 ### Fixed
 
