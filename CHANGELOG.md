@@ -17,6 +17,8 @@ infrastructure together.
 
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
+- Spaces can be created from scp-style git URLs (`git@github.com:org/repo.git`) and bare `host:org/repo.git`
+  URLs. They are rewritten to `https://host/org/repo.git` before the usual host allowlist checks.
 
 ## [1.2.0] - 2026-12-01
 

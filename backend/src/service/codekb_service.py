@@ -51,6 +51,7 @@ from .errors import (
     SpaceBusyError,
     SpaceNotFoundError,
 )
+from .git_url_forms import normalize_git_url
 from .pipeline_pool import PipelineSlot, pipeline_pool
 
 # The local source cache — its root path, its scratch-directory conventions, and
@@ -336,6 +337,7 @@ def validate_git_url(git_url: str) -> str:
     candidate = (git_url or "").strip()
     if not candidate:
         raise ServiceError("git_url is required.")
+    candidate = normalize_git_url(candidate)
 
     try:
         parts = urlparse(candidate)
