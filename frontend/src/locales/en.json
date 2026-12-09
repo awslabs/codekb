@@ -115,6 +115,7 @@
     "runningTool": "Running {{tool}}…",
     "thinkingEllipsis": "Thinking…",
     "send": "Send message",
+    "stop": "Stop",
     "placeholderImpact": "Paste a GitHub issue URL or describe the defect/enhancement…",
     "placeholderChat": "Ask about your codebase…"
   },

@@ -17,6 +17,8 @@ infrastructure together.
 
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
+- The agent chat has a Stop button while a response is streaming. It cancels the
+  request, keeps the partial answer in the conversation, and re-enables the prompt.
 
 ## [1.2.0] - 2026-12-01
 
