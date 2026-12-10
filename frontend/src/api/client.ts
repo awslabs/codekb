@@ -1,4 +1,5 @@
 import { getAccessToken, getUser } from '../auth';
+import { errorDetailMessage } from "./errorDetail";
 
 const API_BASE =
   (import.meta.env.VITE_API_URL as string) || `${import.meta.env.BASE_URL.replace(/\/+$/, '')}/api`;
@@ -27,7 +28,7 @@ export class ApiError extends Error {
   retryAfter?: number;
 
   constructor(status: number, body: Record<string, any>, retryAfter?: number) {
-    super(body?.message || body?.detail || `HTTP ${status}`);
+    super(body?.message || errorDetailMessage(body?.detail, status));
     this.name = "ApiError";
     this.status = status;
     this.code = body?.error;
