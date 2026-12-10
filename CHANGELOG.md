@@ -18,6 +18,13 @@ infrastructure together.
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
 
+### Changed
+
+- Components without documentation now have an empty `business_behavior.description`
+  instead of a generated sentence such as "A function that provides functionality",
+  so MCP tools no longer show it as the component's purpose. Re-analyse a space to
+  clear descriptions already stored.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added

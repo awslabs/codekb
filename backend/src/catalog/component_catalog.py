@@ -87,7 +87,7 @@ class ComponentCatalog(IComponentRepository):
                     logger.warning(f"Component already exists, updating: {component.id}")
 
             # Analyze business behavior if analyzer is available
-            if self._business_analyzer and not component.business_behavior.description:
+            if self._business_analyzer and component.business_behavior.is_empty():
                 try:
                     component.business_behavior = self._business_analyzer.analyze_business_behavior(
                         component
@@ -466,26 +466,13 @@ class SimpleBusinessBehaviorAnalyzer(IBusinessBehaviorAnalyzer):
     def _generate_description(
         self, component: Component, concepts: List[str], patterns: List[str]
     ) -> str:
-        """Generate natural language description."""
-        if component.attributes.documentation:
-            return component.attributes.documentation
+        """Return the component's own documentation, or an empty string.
 
-        # Generate basic description based on type and concepts
-        type_desc = {
-            ComponentType.FUNCTION: "function that",
-            ComponentType.METHOD: "method that",
-            ComponentType.CLASS: "class that represents",
-            ComponentType.MODULE: "module containing",
-            ComponentType.VARIABLE: "variable storing",
-            ComponentType.CONSTANT: "constant defining",
-        }.get(component.type, "component that")
-
-        if concepts:
-            concept_desc = f"handles {', '.join(concepts[:2])}"
-        else:
-            concept_desc = "provides functionality"
-
-        return f"A {type_desc} {concept_desc}"
+        A sentence built only from the component type says nothing about what
+        the component does, so none is generated. Domain concepts and design
+        patterns are recorded in their own fields.
+        """
+        return component.attributes.documentation or ""
 
     def _calculate_confidence(
         self, concepts: List[str], patterns: List[str], component: Component
