@@ -19,7 +19,9 @@ from urllib.parse import urlparse, urlunparse
 from collections.abc import Sequence
 
 from .errors import GitCommandError
+from ..core.config import get_config
 from ..core.models import ChangeType, FileChange
+from .git_stall import run_git_with_stall
 
 logger = logging.getLogger(__name__)
 
@@ -85,12 +87,21 @@ def _resolve_env(env: dict[str, str] | None) -> dict[str, str]:
     return _GIT_SUBPROCESS_ENV
 
 
+def stall_seconds(stall_s: float | None) -> float:
+    """The no-progress window: the caller's, else ``analysis.gitstall_seconds``."""
+    if stall_s is not None:
+        return stall_s
+    configured = get_config("analysis.gitstall_seconds", 300)
+    return float(configured) if isinstance(configured, (int, float)) and configured > 0 else 300.0
+
+
 def clone_shallow(
     git_url: str,
     branch: str | None,
     dest: Path,
-    timeout_s: int = 300,
+    timeout_s: int | None = None,
     env: dict[str, str] | None = None,
+    stall_s: float | None = None,
 ) -> str:
     """Clone a repository at depth 1 on a single branch.
 
@@ -104,16 +115,18 @@ def clone_shallow(
         git_url: The remote repository URL.
         branch: The branch to clone, or None for the remote default.
         dest: Local directory to clone into (must not already exist).
-        timeout_s: Subprocess timeout in seconds.
+        timeout_s: Optional ceiling on the total clone time, in seconds.
+        stall_s: Seconds without output from git before the clone is killed;
+            defaults to ``analysis.gitstall_seconds``.
 
     Returns:
         The HEAD commit SHA of the freshly cloned repository.
 
     Raises:
         GitCommandError: If the clone exits with a non-zero status.
-        subprocess.TimeoutExpired: If the clone exceeds timeout_s.
+        subprocess.TimeoutExpired: If git stalls for stall_s or exceeds timeout_s.
     """
-    cmd = ["git", "clone", "--depth", "1"]
+    cmd = ["git", "clone", "--progress", "--depth", "1"]
     if branch:
         cmd += ["--branch", branch]
     cmd += ["--", git_url, str(dest)]
@@ -121,8 +134,8 @@ def clone_shallow(
     shown = " ".join([*cmd[:-2], redact_git_url(git_url), str(dest)])
     logger.info("git_ops.clone_shallow: %s", shown)
 
-    result = run_git(
-        cmd, capture_output=True, text=True, timeout=timeout_s, env=_resolve_env(env)
+    result = run_git_with_stall(
+        cmd, stall_s=stall_seconds(stall_s), timeout_s=timeout_s, env=_resolve_env(env)
     )
     if result.returncode != 0:
         raise _git_failed(shown, result)
@@ -140,8 +153,9 @@ def fetch_specific_sha(
     repo_dir: Path,
     remote: str,
     sha: str,
-    timeout_s: int = 120,
+    timeout_s: int | None = None,
     env: dict[str, str] | None = None,
+    stall_s: float | None = None,
 ) -> None:
     """Fetch a specific commit SHA at depth 1.
 
@@ -151,18 +165,20 @@ def fetch_specific_sha(
         repo_dir: Path to the local repository.
         remote: Remote name (typically "origin").
         sha: The commit SHA to fetch.
-        timeout_s: Subprocess timeout in seconds.
+        timeout_s: Optional ceiling on the total fetch time, in seconds.
+        stall_s: Seconds without output from git before the fetch is killed;
+            defaults to ``analysis.gitstall_seconds``.
 
     Raises:
         GitCommandError: If the fetch exits non-zero (commit gone, server
             refuses the SHA, auth or network failure); git's stderr says which.
-        subprocess.TimeoutExpired: If the fetch exceeds timeout_s.
+        subprocess.TimeoutExpired: If git stalls for stall_s or exceeds timeout_s.
     """
-    cmd = ["git", "-C", str(repo_dir), "fetch", "--depth", "1", remote, sha]
+    cmd = ["git", "-C", str(repo_dir), "fetch", "--progress", "--depth", "1", remote, sha]
     logger.info("git_ops.fetch_specific_sha: %s", " ".join(cmd))
 
-    result = run_git(
-        cmd, capture_output=True, text=True, timeout=timeout_s, env=_resolve_env(env)
+    result = run_git_with_stall(
+        cmd, stall_s=stall_seconds(stall_s), timeout_s=timeout_s, env=_resolve_env(env)
     )
     if result.returncode != 0:
         raise _git_failed(" ".join(cmd), result)
