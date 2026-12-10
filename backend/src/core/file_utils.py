@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Set, Optional, Iterator, Dict, Any, NamedTuple, Pattern
 from .config import get_config, require_config
@@ -47,6 +48,35 @@ LEGACY_DEFAULT_EXCLUDE_PATTERNS: List[str] = [
     "._*",
     "test*",
 ]
+
+
+@dataclass(frozen=True)
+class ScanSummary:
+    """What one ``FileScanner.scan_directory`` call found and what it kept.
+
+    Attributes:
+        limit: The ``analysis.max_files_per_directory`` cap in force for the scan.
+        analyzed: Number of source files returned by the scan.
+        discovered: Number of source files found, including any past the cap.
+    """
+
+    limit: int
+    analyzed: int
+    discovered: int
+
+    @property
+    def truncated(self) -> bool:
+        """True when the cap left source files out of the scan."""
+        return self.discovered > self.analyzed
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Return the summary as a plain dict, for status payloads."""
+        return {
+            "limit": self.limit,
+            "analyzed": self.analyzed,
+            "discovered": self.discovered,
+            "truncated": self.truncated,
+        }
 
 
 class _ExcludeRule(NamedTuple):
@@ -147,6 +177,11 @@ class FileScanner:
         # because CodeKB has no parser for that language.
         self.skipped_files: Dict[str, int] = {}
 
+        # Populated by scan_directory: how many source files were found and how
+        # many were kept under analysis.max_files_per_directory. None until a
+        # scan has run.
+        self.scan_summary: Optional[ScanSummary] = None
+
         # Per-language generated-file patterns from the config. A language
         # carrying no list gets an empty one, which excludes nothing, so a
         # language without the key behaves exactly as it did before. Compiled
@@ -219,14 +254,11 @@ class FileScanner:
                     continue
 
                 if self.should_include_file(file_path):
-                    discovered_files.append(file_path)
+                    # Keep walking past the cap so the files left out are
+                    # counted, but only keep the first max_files_per_directory.
                     file_count += 1
-
-                    if file_count >= self.max_files_per_directory:
-                        logger.warning(
-                            f"Reached maximum file limit ({self.max_files_per_directory}), stopping scan"
-                        )
-                        break
+                    if file_count <= self.max_files_per_directory:
+                        discovered_files.append(file_path)
                 else:
                     # Not analyzed. If it's a recognizable source file in a
                     # language we can't parse (unsupported, or configured but
@@ -239,6 +271,17 @@ class FileScanner:
 
             self.skipped_files = skipped_files
             self.generated_files = generated_files
+            self.scan_summary = ScanSummary(
+                limit=self.max_files_per_directory,
+                analyzed=len(discovered_files),
+                discovered=file_count,
+            )
+            if self.scan_summary.truncated:
+                logger.warning(
+                    f"Analyzing {self.scan_summary.analyzed} of "
+                    f"{self.scan_summary.discovered} source files: "
+                    f"analysis.max_files_per_directory is {self.max_files_per_directory}"
+                )
             total_skipped = sum(skipped_files.values())
             total_generated = sum(generated_files.values())
             logger.info(
