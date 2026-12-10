@@ -631,6 +631,11 @@ class SourceCodeProvider:
             SourceNotAvailableError: If the archive cannot be fetched.
         """
         local_path = self.cache_path(space_id)
+        # Extract into a scratch directory beside the cache entry and rename it
+        # into place: the rename is atomic, so a reader never sees a half-written
+        # tree. The "__tmp" suffix matches _SCRATCH_GLOBS, so eviction skips it
+        # and the startup sweep reclaims a leftover.
+        staging_path = self._cache_root / f"{space_id}-hydrate__tmp"
         with self._hydration_lock(space_id):
             # Another thread may have hydrated this space while we waited.
             if local_path.is_dir() and any(local_path.iterdir()):
@@ -644,7 +649,6 @@ class SourceCodeProvider:
             # waiting on it.
             self.make_room(incoming_space_id=space_id)
 
-            local_path.mkdir(parents=True, exist_ok=True)
             archive_path = local_path.parent / f"{space_id}-source.tar.gz"
 
             logger.info(f"Downloading source archive from s3://{bucket}/{key}")
@@ -667,15 +671,17 @@ class SourceCodeProvider:
                 discard_directory(local_path)
                 raise SourceNotAvailableError(space_id) from e
 
-            try:
+            # Clear a leftover staging directory from a run that died mid-run.
+                discard_directory(staging_path)
+                try:
                 with tarfile.open(archive_path, "r:gz") as tar:
-                    tar.extractall(path=local_path, filter="data")
+                    tar.extractall(path=staging_path, filter="data")
                     # Size the tree from the archive's own member table rather than
                     # walking the extracted files on disk again just for the warning.
                     extracted_bytes = sum(m.size for m in tar.getmembers() if m.isreg())
                 logger.info(f"Extracted source to {local_path}")
             except Exception:
-                discard_directory(local_path)
+                discard_directory(staging_path)
                 raise
             finally:
                 archive_path.unlink(missing_ok=True)
@@ -688,6 +694,10 @@ class SourceCodeProvider:
                     "next read of this one. Raise source_cache.max_size_gb above the largest "
                     "repository you index."
                 )
+            # Clear an empty cache entry left by an interrupted run, so the
+            # rename below can land.
+            discard_directory(local_path)
+            staging_path.rename(local_path)
             # Tag the fresh tree with its version, so a later read can spot drift.
             etag = self._version_of(space_id) if self._version_of else None
             if etag is not None:
