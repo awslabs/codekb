@@ -18,6 +18,22 @@ infrastructure together.
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
 
+### Fixed
+
+- A space cached in memory is now checked against storage every 30 seconds
+  (`service.context_revalidate_seconds`, env `CODEKB_CONTEXT_REVALIDATE_SECONDS`)
+  instead of every 4 hours, so a refresh or re-analysis done by another container
+  shows up quickly rather than after up to four hours. `source_cache.refresh_check_ttl_hours`
+  still applies when it is shorter, and `0` in either setting disables the check.
+  Concurrent requests share one check, and a failed check serves the cached copy
+  and retries after one interval instead of on every request. The ETag is now
+  read before the space is loaded, so a change made during a load is not missed.
+- Several threads that need the same space at once (for example concurrent
+  `get_space` or `get_analysis_status` calls while a space is not yet in memory)
+  now load it once instead of each reading and building it from storage. This
+  cuts duplicate load time and peak memory, and different spaces still load in
+  parallel.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added

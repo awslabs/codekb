@@ -52,6 +52,7 @@ from .errors import (
     SpaceNotFoundError,
 )
 from .pipeline_pool import PipelineSlot, pipeline_pool
+from .revalidation import RevalidationGate, resolve_revalidate_seconds
 
 # The local source cache — its root path, its scratch-directory conventions, and
 # the startup sweep — lives in source_provider, which owns that cache end to end.
@@ -642,6 +643,16 @@ class SpaceLanguageSettingsView(NamedTuple):
     analysis_language: str | None
 
 
+class _SpaceLoadLock:
+    """A per-space load lock and the number of threads using it (guarded by the cache lock)."""
+
+    __slots__ = ("lock", "users")
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.users = 0
+
+
 class CodeKBService:
     """Service layer for CodeKB — a process-wide singleton.
 
@@ -694,15 +705,21 @@ class CodeKBService:
         self._context_cache: OrderedDict[str, AnalysisContext] = OrderedDict()
         # Guards the cache bookkeeping only.
         self._context_cache_lock = threading.Lock()
+        # One lock per space with a load in flight, so concurrent threads load a space
+        # once. Entries are dropped when the last user leaves (see _load_context).
+        self._space_load_locks: dict[str, _SpaceLoadLock] = {}
         self._max_cached_spaces = int(get_config("service.max_cached_spaces"))
         if self._max_cached_spaces < 1:
             raise ConfigError(
                 f"service.max_cached_spaces must be >= 1, got {self._max_cached_spaces}"
             )
-        # Version-check TTL in seconds (config is hours; 0 disables).
-        self._refresh_check_ttl_s = (
-            float(require_config("source_cache.refresh_check_ttl_hours")) * 3600.0
+        # Seconds between storage checks of a cached context (0 disables). The shorter of
+        # the two settings wins.
+        self._refresh_check_ttl_s = resolve_revalidate_seconds(
+            require_config("source_cache.refresh_check_ttl_hours"),
+            require_config("service.context_revalidate_seconds"),
         )
+        self._revalidation = RevalidationGate()
         # version_of lets the provider check if its on-disk tree is behind this ETag.
         self.source_provider = SourceCodeProvider(
             self.kb_manager, version_of=self._get_current_etag
@@ -734,9 +751,38 @@ class CodeKBService:
                 self._context_cache.move_to_end(space_id)  # now most recently used
                 return cached
 
-        # Loaded outside the lock on purpose: load_space reads S3 and can take
+        # One load per space at a time. Threads for the same space wait on its lock and
+        # reuse the result; different spaces use different locks and load in parallel.
+        # The registry is touched under the cache lock, but the per-space lock is
+        # taken after that lock is released, so the two never nest.
+        with self._context_cache_lock:
+            entry = self._space_load_locks.get(space_id)
+            if entry is None:
+                entry = self._space_load_locks[space_id] = _SpaceLoadLock()
+            entry.users += 1
+        try:
+            with entry.lock:
+                with self._context_cache_lock:
+                    cached = self._context_cache.get(space_id)
+                    if cached is not None:  # loaded by the thread we waited for
+                        self._context_cache.move_to_end(space_id)
+                        return cached
+                return self._load_and_cache_context(space_id)
+        finally:
+            with self._context_cache_lock:
+                entry.users -= 1
+                if entry.users == 0:
+                    self._space_load_locks.pop(space_id, None)
+
+    def _load_and_cache_context(self, space_id: str) -> AnalysisContext:
+        """Read a space from storage and cache it. Callers hold the space's load lock."""
+        # Loaded outside the cache lock on purpose: load_space reads S3 and can take
         # seconds. Holding the lock across it would make one slow space block cache
         # lookups for every other space.
+        # The ETag is read first: a write that lands during the load then leaves the
+        # recorded ETag older than storage, and the next check notices. Read afterwards,
+        # it would label data built from the old version with the new ETag.
+        etag = self._read_kb_etag(space_id)
         try:
             ctx = self.orchestrator.load_space(space_id)
         except FileNotFoundError:
@@ -746,13 +792,13 @@ class CodeKBService:
 
         # Tag with the version it was built from (the provider compares it to the
         # on-disk tree to decide re-hydration).
-        ctx.etag = self._read_kb_etag(space_id)
+        ctx.etag = etag
         ctx.checked_at = time.monotonic()
 
         with self._context_cache_lock:
-            # The lock was released during the load, so another thread may have
-            # cached this same space meanwhile. Prefer the entry already there, so
-            # callers share one object instead of accumulating duplicate copies.
+            # The cache may have been filled meanwhile (e.g. by a path that does not
+            # take the load lock). Prefer the entry already there, so callers share
+            # one object instead of accumulating duplicate copies.
             existing = self._context_cache.get(space_id)
             if existing is not None:
                 self._context_cache.move_to_end(space_id)
@@ -770,7 +816,9 @@ class CodeKBService:
     def _reconcile_version(self, space_id: str) -> None:
         """Drop the cached context if knowledge_base.json changed in S3.
 
-        One HEAD per space per TTL. Never raises.
+        One HEAD per space per interval, and only one thread per space runs it; callers
+        that arrive meanwhile use the cached context. A failed HEAD also uses the cached
+        context and is not retried until the next interval. Never raises.
         """
         if self._refresh_check_ttl_s <= 0:
             return
@@ -780,21 +828,37 @@ class CodeKBService:
             if ctx is None:
                 return  # nothing cached → the load sets the baseline
             if (now - ctx.checked_at) < self._refresh_check_ttl_s:
-                return  # within TTL
+                return  # within the interval
             recorded = ctx.etag
+        if not self._revalidation.claim(space_id):
+            return  # another thread is checking this space
 
-        latest = self._read_kb_etag(space_id)  # HEAD outside the lock
-        with self._context_cache_lock:
-            ctx = self._context_cache.get(space_id)
-            if ctx is None or latest is None:
-                return  # gone, or HEAD failed (rare) → retry next call
-            if recorded is not None and recorded != latest:
-                logger.info(f"Space '{space_id}' knowledge base changed; dropping context")
-                # Pop inline, not invalidate_context: we already hold the (non-reentrant) lock.
-                self._context_cache.pop(space_id, None)
+        try:
+            latest = self._read_kb_etag(space_id)  # HEAD outside the lock
+            with self._context_cache_lock:
+                ctx = self._context_cache.get(space_id)
+                if ctx is None:
+                    return  # evicted meanwhile
+                if latest is None:
+                    # Serve the cached copy and wait one interval before trying again.
+                    ctx.checked_at = now
+                elif recorded is not None and recorded != latest:
+                    logger.info(f"Space '{space_id}' knowledge base changed; dropping context")
+                    # Pop inline, not invalidate_context: we hold the (non-reentrant) lock.
+                    self._context_cache.pop(space_id, None)
+                else:
+                    ctx.etag = latest
+                    ctx.checked_at = now
+            if latest is None:
+                self._revalidation.warn_once(
+                    space_id,
+                    f"Could not check whether space '{space_id}' changed in storage; "
+                    "serving the cached copy and retrying after the next interval",
+                )
             else:
-                ctx.etag = latest
-                ctx.checked_at = now
+                self._revalidation.recovered(space_id)
+        finally:
+            self._revalidation.release(space_id)
 
     def _read_kb_etag(self, space_id: str) -> str | None:
         """Current S3 ETag of a space's knowledge_base.json, via HEAD. None on a miss."""
