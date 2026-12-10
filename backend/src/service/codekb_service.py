@@ -2037,13 +2037,12 @@ class CodeKBService:
                         "AI summarization stopped because Bedrock rejected the "
                         "configured model settings. An administrator must correct "
                         "the CodeKB LLM settings named in the service logs, then "
-                        "create a new space for this repository."
+                        "resume summarization."
                     )
                 else:
                     remedy = (
                         "AI summarization stopped early and did not cover "
-                        "every component. To fix, create a new space for "
-                        "this repository to re-run full summarization."
+                        "every component. Resume summarization to reuse saved summaries."
                     )
                 self._update_pipeline_status(
                     space_id,
@@ -2594,6 +2593,174 @@ class CodeKBService:
 
     # ── space refresh ──────────────────────────────────────────────────
 
+    @staticmethod
+    def _can_resume_summarization(status: dict[str, Any]) -> bool:
+        if status.get("status") != "FAILED":
+            return False
+        steps = {step["step"]: step["status"] for step in (status.get("pipeline_steps") or [])}
+        return (
+            steps.get("summarize") == "failed"
+            and steps.get("analyze") == steps.get("save") == "completed"
+            and (steps.get("clone") == "completed" or steps.get("extract") == "completed")
+            and all(value == "completed" for key, value in steps.items() if key != "summarize")
+        )
+
+    @staticmethod
+    def _set_resume_step(status: dict[str, Any], step_status: str, now: str) -> None:
+        for step in status["pipeline_steps"]:
+            if step["step"] == "summarize":
+                step.update(status=step_status, updated_at=now)
+                if step_status == "in_progress":
+                    step["started_at"] = now
+
+    def _update_owned_resume(
+        self,
+        space_id: str,
+        resume_id: str,
+        update: Callable[[dict[str, Any]], None],
+        *,
+        expected_updated_at: str | None = None,
+    ) -> bool:
+        status, etag = self._read_status_with_etag(space_id)
+        if (
+            not status
+            or not etag
+            or status.get("status") != "SUMMARIZING"
+            or status.get("summarization_resume_id") != resume_id
+            or (expected_updated_at is not None and status.get("updated_at") != expected_updated_at)
+        ):
+            return False
+        update(status)
+        try:
+            self._write_status(space_id, status, if_match=etag)
+        except ClientError as error:
+            if not self._is_precondition_failed(error):
+                raise
+            return False
+        return True
+
+    def resume_summarization(self, space_id: str) -> dict[str, Any]:
+        prior, etag = self._read_status_with_etag(space_id)
+        if prior is None:
+            raise SpaceNotFoundError(space_id)
+        if not etag or not self._can_resume_summarization(prior):
+            raise ServiceError("This space cannot resume initial summarization.", status_code=409)
+
+        resume_id = secrets.token_hex(16)
+        now = datetime.now(timezone.utc).isoformat()
+        claimed = {
+            **prior,
+            "pipeline_steps": [dict(step) for step in prior["pipeline_steps"]],
+            "status": "SUMMARIZING",
+            "current_step": "summarize",
+            "summarization_resume_id": resume_id,
+            "summarize_done": None,
+            "summarize_total": None,
+            "summarize_percent": None,
+            "updated_at": now,
+        }
+        claimed.pop("error", None)
+        self._set_resume_step(claimed, "in_progress", now)
+
+        def undo() -> None:
+            def restore(status: dict[str, Any]) -> None:
+                status.clear()
+                status.update(prior)
+
+            self._update_owned_resume(space_id, resume_id, restore)
+
+        with pipeline_pool().reserve("summarization-resume", space_id) as slot:
+            try:
+                self._write_status(space_id, claimed, if_match=etag)
+            except ClientError as error:
+                if self._is_precondition_failed(error):
+                    raise ServiceError("This space changed. Reload and try again.", status_code=409)
+                raise
+            with self._undo_unless_submitted(slot, undo):
+                slot.submit(self._run_summarization_resume, space_id, resume_id, prior)
+        return {"space_id": space_id, "status": "SUBMITTED"}
+
+    def _run_summarization_resume(
+        self, space_id: str, resume_id: str, prior: dict[str, Any]
+    ) -> None:
+        import asyncio
+
+        from ..vector.topdown_summarizer import TopDownSummarizer
+
+        last_progress = 0.0
+        summarizer = None
+        stats = None
+
+        def check_owner() -> None:
+            status = self._read_status(space_id)
+            if (
+                not status
+                or status.get("status") != "SUMMARIZING"
+                or status.get("summarization_resume_id") != resume_id
+            ):
+                raise RuntimeError("Summarization resume no longer owns the space")
+
+        def on_progress(done: int, total: int) -> None:
+            nonlocal last_progress
+            now = time.monotonic()
+            if 0 < done < total and now - last_progress < 15:
+                return
+
+            def heartbeat(status: dict[str, Any]) -> None:
+                status.update(
+                    summarize_done=done,
+                    summarize_total=total,
+                    summarize_percent=round(100 * done / total, 1) if total else 100.0,
+                    updated_at=datetime.now(timezone.utc).isoformat(),
+                )
+
+            if not self._update_owned_resume(space_id, resume_id, heartbeat):
+                raise RuntimeError("Summarization resume no longer owns the space")
+            last_progress = now
+
+        try:
+            summarizer = TopDownSummarizer(
+                str(self._source_local_path(space_id)),
+                space_id,
+                codekb_service=self,
+                on_progress=on_progress,
+                omit_low_business_relevance=prior.get("omit_low_business_relevance", False),
+                language_directive=self._resolve_analysis_language(space_id),
+            )
+            stats = asyncio.run(
+                summarizer.summarize_all(resume=True, check_resume_owner=check_owner)
+            )
+        except Exception:
+            logger.exception(f"[worker] Could not resume summarization for {space_id}")
+
+        def finish(status: dict[str, Any]) -> None:
+            now = datetime.now(timezone.utc).isoformat()
+            succeeded = stats is not None and not stats["stopped_early"]
+            status.pop("summarization_resume_id", None)
+            status.pop("warning", None)
+            status.update(
+                status="READY" if succeeded else "FAILED", current_step=None, updated_at=now
+            )
+            self._set_resume_step(status, "completed" if succeeded else "failed", now)
+            if stats is not None:
+                status["summarize_coverage"] = stats["coverage"]
+                status["vector_count"] = stats["covered_count"]
+            if succeeded:
+                for key in ("error", "failed_at", "summarize_error", "summarize_remedy"):
+                    status.pop(key, None)
+            else:
+                status["error"] = "Could not finish summarization. Saved summaries can still be reused."
+            if summarizer is not None and not summarizer.token_usage.is_empty():
+                usage = status.get("token_usage") or {}
+                run_usage = operation_usage([summarizer.usage_stats()])
+                usage["space_resume"] = self._record_recurring_usage(
+                    usage.get("space_resume"), run_usage, trigger="manual",
+                )
+                status["token_usage"] = usage
+
+        if not self._update_owned_resume(space_id, resume_id, finish):
+            logger.warning(f"[worker] Summarization resume no longer owns {space_id}")
+
     def refresh_space(
         self,
         space_id: str,
@@ -3059,7 +3226,27 @@ class CodeKBService:
                         fail_after = int(require_config("summarization.fail_after_stale_s"))
                         current_step = status.get("current_step", "unknown")
 
-                        if fail_after > 0 and age_s > fail_after:
+                        if (
+                            fail_after > 0
+                            and age_s > fail_after
+                            and status.get("summarization_resume_id")
+                        ):
+                            def fail_resume(current: dict[str, Any]) -> None:
+                                now = datetime.now(timezone.utc).isoformat()
+                                self._set_resume_step(current, "failed", now)
+                                current.pop("summarization_resume_id", None)
+                                current.pop("warning", None)
+                                current.update(
+                                    status="FAILED", current_step=None, updated_at=now,
+                                    error="Summarization resume stalled. Saved summaries can still be reused.",
+                                )
+
+                            self._update_owned_resume(
+                                space_id, status["summarization_resume_id"], fail_resume,
+                                expected_updated_at=updated_at,
+                            )
+                            status = self._read_status(space_id) or status
+                        elif fail_after > 0 and age_s > fail_after:
                             # Hard flip (FAILED; a stalled refresh goes to REFRESH_FAILED).
                             # Because updated_at is a ~15s heartbeat while the worker
                             # progresses, an age past this (12h default) means the run
@@ -3118,6 +3305,13 @@ class CodeKBService:
             # TODO Temporary: Redact credentials from git_url before returning to callers
             if "git_url" in status:
                 status["git_url"] = redact_git_url(status["git_url"])
+            status["can_resume_summarization"] = self._can_resume_summarization(status)
+            if status["can_resume_summarization"] and status.get("error"):
+                status["error"] = status["error"].removesuffix(
+                    " To fix, create a new space for this repository to re-run full summarization."
+                ).replace(
+                    ", then create a new space for this repository.", ", then resume summarization."
+                )
             return status
         # No status file — check if KB exists (legacy space)
         try:
