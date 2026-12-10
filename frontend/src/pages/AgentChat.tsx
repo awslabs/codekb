@@ -519,6 +519,11 @@ export default function AgentChat() {
     const controller = new AbortController();
     abortRef.current = controller;
 
+    // Declared outside the try so a stop can keep what streamed so far.
+    let steps: ToolStep[] = [];
+    let fullText = "";
+    let fullReasoning = "";
+
     try {
       const body: Record<string, any> = {
         message: trimmed,
@@ -553,9 +558,6 @@ export default function AgentChat() {
 
       const decoder = new TextDecoder();
       let buffer = "";
-      let steps: ToolStep[] = [];
-      let fullText = "";
-      let fullReasoning = "";
       let doneReceived = false;
 
       while (true) {
@@ -677,7 +679,24 @@ export default function AgentChat() {
         setStreamingReasoning("");
       }
     } catch (e: any) {
-      if (e.name !== "AbortError") {
+      if (e.name === "AbortError") {
+        // Stopped by the user: keep the partial answer in the conversation.
+        if (fullText) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              role: "assistant",
+              content: fullText,
+              steps: steps.length > 0 ? [...steps] : undefined,
+              reasoning: fullReasoning || undefined,
+              timestamp: new Date(),
+            },
+          ]);
+        }
+        setCurrentSteps([]);
+        setStreamingText("");
+        setStreamingReasoning("");
+      } else {
         if (e instanceof ApiError && e.isExpiredCredentials) {
           setError(t("agentChat.reconnectToken", { message: e.message }));
         } else if (e instanceof ApiError && e.isAuthz) {
@@ -974,6 +993,12 @@ export default function AgentChat() {
                       </Box>
                     )}
                   </ChatBubble>
+                  <Button
+                    iconName="status-stopped"
+                    onClick={() => abortRef.current?.abort()}
+                  >
+                    {t("agentChat.stop")}
+                  </Button>
                 </div>
               )}
 
