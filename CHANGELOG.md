@@ -56,6 +56,13 @@ infrastructure together.
   a round makes no progress. Packed call-graph context uses a compact JSON
   format. Replaces `summarization.max_input_chars`.
 - Raised the Bedrock output cap (`CODEKB_BEDROCK_MAX_TOKENS`) to 128000.
+- The container image installs the backend's dependencies with `uv sync` from
+  `backend/uv.lock`, the same lockfile `uv run pytest` and `scripts/run.sh`
+  use, so the tests and the shipped image run one tree. `backend/constraints.txt`
+  is removed, and the lock is upgraded to the versions that file shipped
+  (FastAPI 0.143.0, Starlette 1.8.0, Pydantic 2.14.1, strands-agents 1.60.0,
+  boto3/botocore 1.43.113 and the rest), so a dependency update now touches one
+  file.
 
 ### Fixed
 
