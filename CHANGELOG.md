@@ -18,6 +18,12 @@ infrastructure together.
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
 
+### Fixed
+
+- Go parser: structs are now indexed as `class` and interfaces as `interface`; they were all
+  indexed as `constant`. Re-analyse or refresh a space to pick this up; component ids do not
+  change.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
