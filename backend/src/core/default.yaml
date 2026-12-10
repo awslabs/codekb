@@ -183,6 +183,8 @@ storage:
     bucket_name: ""
     region: "us-east-1"
     max_upload_size_mb: 500
+    # Max entries in an uploaded zip; 0 or negative disables the limit.
+    max_zip_entries: 200000
     read_timeout: 300
 
   s3_vectors:

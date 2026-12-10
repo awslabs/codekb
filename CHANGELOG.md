@@ -17,6 +17,8 @@ infrastructure together.
 
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
+- Uploaded zips are limited to `storage.s3.max_zip_entries` entries (default 200000); a larger archive is
+  refused before extraction. Set it to 0 to disable the limit.
 
 ## [1.2.0] - 2026-12-01
 
