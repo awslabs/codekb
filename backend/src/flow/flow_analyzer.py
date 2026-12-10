@@ -2103,27 +2103,39 @@ class FlowAnalyzer(IFlowAnalyzer):
         Returns:
             Dictionary containing call graph with source code, or None if not found
         """
-        return self._build_call_graph_with_source_recursive(
-            component_id, max_depth, set(), source_root
-        )
-
-    def _build_call_graph_with_source_recursive(
-        self,
-        component_id: str,
-        max_depth: int,
-        visited: Set[str],
-        source_root: Optional[Path] = None,
-    ) -> Optional[Dict[str, Any]]:
-        """Recursively build call graph with source code."""
-        if max_depth <= 0 or component_id in visited:
+        if max_depth <= 0:
             return None
 
-        visited.add(component_id)
-        comp = self._component_repository.find_component(component_id)
-
-        if not comp:
+        root = self._component_repository.find_component(component_id)
+        if root is None:
             return None
 
+        # Discover each component on its shortest path from the root. A DFS can
+        # reach a shared callee near the depth limit first, then suppress its
+        # children when a shorter path reaches it with depth to spare.
+        root_node = self._source_node(root, source_root)
+        nodes = {component_id: root_node}
+        queue = deque([(component_id, 1)])
+        while queue:
+            caller, level = queue.popleft()
+            if level >= max_depth:
+                continue
+            for call in self._call_graph.get(caller, []):
+                callee = call[0]
+                if callee in nodes:
+                    continue
+                component = self._component_repository.find_component(callee)
+                if component is None:
+                    continue
+                child = self._source_node(component, source_root)
+                nodes[callee] = child
+                nodes[caller]["calls"].append(child)
+                queue.append((callee, level + 1))
+        return root_node
+
+    @staticmethod
+    def _source_node(comp: Component, source_root: Optional[Path]) -> Dict[str, Any]:
+        """Read a component's source and format one call-graph node."""
         # Read source code from file
         source = "Source not available"
         file_path = Path(comp.file_path)
@@ -2138,28 +2150,11 @@ class FlowAnalyzer(IFlowAnalyzer):
             source = f"Error reading source: {e}"
 
         node = {
-            "id": component_id,
+            "id": comp.id,
             "type": comp.type.value,
             "file": str(comp.file_path),
             "lines": f"{comp.line_number}-{comp.end_line_number}",
             "source": source,
             "calls": [],
         }
-
-        # Get direct calls from the call graph.
-        # Share ONE visited set across the whole traversal (no per-child copy):
-        # each component is expanded at most once, making this O(V+E) instead of
-        # exponential on dense graphs (a function reachable by many paths was
-        # previously re-expanded on every path). Behavior-preserving: the
-        # consumers (_format_call_graph in flow_tools and SummarizationPacker in
-        # topdown_summarizer) already de-duplicate by id with a `seen` set, so the
-        # flattened first-occurrence tree renders identically.
-        calls_with_lines = self._call_graph.get(component_id, [])
-        for called_comp, _ in calls_with_lines:
-            child_node = self._build_call_graph_with_source_recursive(
-                called_comp, max_depth - 1, visited, source_root
-            )
-            if child_node:
-                node["calls"].append(child_node)
-
         return node
