@@ -2,6 +2,7 @@ import logging
 
 import pytest
 
+from src.core.llm_settings import LlmSettings, Workload
 from src.vector.topdown_summarizer import (
     TopDownSummarizer,
     _OUTCOME_OK,
@@ -12,6 +13,7 @@ from test.bedrock_fakes import (
     CapturingBedrockClient,
     FakeBedrockClient,
     anthropic_body,
+    openai_body,
 )
 
 
@@ -110,6 +112,35 @@ class TestTopDownSummarizerTokenCapture:
 
         assert out == "ok"
         assert s.token_usage.is_empty()
+
+    def test_ergo_request_response_and_usage(self):
+        s = self._summarizer()
+        s._llm = LlmSettings(
+            Workload.SUMMARIZATION,
+            model_id="us.amazon.ergo-1.0",
+            max_tokens=128000,
+        )
+        client = CapturingBedrockClient(
+            openai_body(
+                "ergo description",
+                usage={"prompt_tokens": 40, "completion_tokens": 10},
+            )
+        )
+        s._bedrock_client = client
+
+        out, stop_reason = s._call_bedrock("prompt", "input")
+
+        assert out == "ergo description"
+        assert stop_reason == "stop"
+        assert "anthropic_version" not in client.sent_body()
+        assert s.token_usage.totals() == {"input": 40, "output": 10, "total": 50}
+
+    def test_ergo_null_content_at_token_limit_is_truncation(self):
+        s = self._summarizer()
+        s._llm = LlmSettings(Workload.SUMMARIZATION, "us.amazon.ergo-1.0", 8192)
+        s._bedrock_client = FakeBedrockClient(openai_body(None, finish_reason="length"))
+
+        assert s._generate_descriptions("input") == ({}, _OUTCOME_TRUNCATED)
 
 
 class TestTopDownSummarizerResponseParsing:
