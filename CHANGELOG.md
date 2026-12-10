@@ -17,6 +17,8 @@ infrastructure together.
 
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
+- `npm test` in `infra/cdk` now runs CDK assertions with Node's built-in test runner (no new
+  dependency). The first test file covers `ServiceStack`.
 
 ## [1.2.0] - 2026-12-01
 
