@@ -59,6 +59,13 @@ infrastructure together.
 
 ### Fixed
 
+- Python classes had no dependency edge to the classes they inherit from, so a
+  base class listed no subclasses even though a change to it changes all of
+  them. Each class's base list is now read from the syntax tree and resolved
+  through its file's scope and imports, so a subclass reports its base as a
+  direct dependency and the base reports the subclass as a dependent. A base
+  outside the repository, or a name bound to more than one repository class,
+  adds no edge.
 - C# member and parameter names were taken from the type when the type was a
   simple name (`DateTime CreatedAt` indexed as `DateTime`), which collapsed
   distinct members onto one id and lost source, calls, and descriptions for the

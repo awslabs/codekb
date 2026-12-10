@@ -1627,6 +1627,9 @@ class RefreshOrchestrator:
         # The call graph stored in the KB uses the format:
         #   { caller_id: [(callee_id, line_number), ...] }
         prior_kb.call_graph = flow_analyzer._call_graph
+        # Inheritance is rebuilt with the call graph, so a refresh cannot leave
+        # edges from the pre-refresh file set behind.
+        prior_kb.inheritance_graph = flow_analyzer._inheritance_graph
 
         # ── Backfill content hashes for the whole merged KB ────────────────
         # Freshly-parsed components already have hashes; this fills in the
