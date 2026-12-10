@@ -2104,7 +2104,7 @@ class FlowAnalyzer(IFlowAnalyzer):
             Dictionary containing call graph with source code, or None if not found
         """
         return self._build_call_graph_with_source_recursive(
-            component_id, max_depth, set(), source_root
+            component_id, max_depth, set(), source_root, {}
         )
 
     def _build_call_graph_with_source_recursive(
@@ -2113,8 +2113,15 @@ class FlowAnalyzer(IFlowAnalyzer):
         max_depth: int,
         visited: Set[str],
         source_root: Optional[Path] = None,
+        file_lines: Optional[Dict[Path, List[str]]] = None
     ) -> Optional[Dict[str, Any]]:
-        """Recursively build call graph with source code."""
+        """Recursively build call graph with source code.
+
+        file_lines holds the lines of every file already read in this build, so a
+        file with many components in the graph is read once instead of once each.
+        """
+        if file_lines is None:
+            file_lines = {}
         if max_depth <= 0 or component_id in visited:
             return None
 
@@ -2131,9 +2138,12 @@ class FlowAnalyzer(IFlowAnalyzer):
         if source_root is not None and not file_path.is_absolute():
             file_path = source_root / file_path
         try:
-            with open(file_path, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-                source = "".join(lines[comp.line_number - 1 : comp.end_line_number])
+            lines = file_lines.get(file_path)
+            if lines is None:
+                with open(file_path, "r", encoding="utf-8") as f:
+                    lines = f.readlines()
+                file_lines[file_path] = lines
+            source = "".join(lines[comp.line_number - 1 : comp.end_line_number])
         except Exception as e:
             source = f"Error reading source: {e}"
 
@@ -2157,7 +2167,7 @@ class FlowAnalyzer(IFlowAnalyzer):
         calls_with_lines = self._call_graph.get(component_id, [])
         for called_comp, _ in calls_with_lines:
             child_node = self._build_call_graph_with_source_recursive(
-                called_comp, max_depth - 1, visited, source_root
+                called_comp, max_depth - 1, visited, source_root, file_lines
             )
             if child_node:
                 node["calls"].append(child_node)
