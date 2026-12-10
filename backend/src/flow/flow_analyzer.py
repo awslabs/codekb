@@ -36,6 +36,7 @@ from .kotlin_flow_support import (
     extract_kotlin_parameter_types,
     extract_kotlin_assignment_type,
     get_kotlin_parameter_names,
+    extract_kotlin_property_types,
 )
 from .csharp_flow_support import (
     extract_csharp_parameter_types,
@@ -666,6 +667,7 @@ class FlowAnalyzer(IFlowAnalyzer):
         dart_files_seen: Set[Tuple[Any, str]] = set()
         ts_files_seen: Set[Tuple[Any, str]] = set()
         java_files_seen: Set[Tuple[Any, str]] = set()
+        kotlin_files_seen: Set[Tuple[Any, str]] = set()
 
         for comp in all_components:
             if comp.language == "ruby":
@@ -730,6 +732,25 @@ class FlowAnalyzer(IFlowAnalyzer):
                     )
                 except Exception as e:
                     logger.debug(f"Failed to map Java field types in {comp.file_path}: {e}")
+                continue
+
+            if comp.language == "kotlin":
+                # Once per file: a Kotlin property is typed at class level (a
+                # constructor parameter property or a property declaration),
+                # with no per-method involvement — the same shape as Java.
+                file_key = (comp.file_path, comp.language)
+                if file_key in kotlin_files_seen:
+                    continue
+                kotlin_files_seen.add(file_key)
+                try:
+                    syntax_tree = self._get_cached_syntax_tree(comp)
+                    self._extract_kotlin_property_assignments(
+                        syntax_tree, comp, component_lookup, methods_by_class_suffix
+                    )
+                except Exception as e:
+                    logger.debug(
+                        f"Failed to map Kotlin property types in {comp.file_path}: {e}"
+                    )
                 continue
 
             if comp.type == ComponentType.METHOD and comp.get_simple_name() == "__init__":
@@ -912,6 +933,56 @@ class FlowAnalyzer(IFlowAnalyzer):
                     method = target_comp.get_simple_name()
                     component_lookup[f"{caller.id}::{field}.{method}"] = target_comp.id
                     component_lookup[f"{caller.id}::this.{field}.{method}"] = target_comp.id
+
+    def _extract_kotlin_property_assignments(
+        self,
+        root_node: Any,
+        file_component: Component,
+        component_lookup: Dict[str, str],
+        methods_by_class_suffix: Dict[str, List[Component]],
+    ) -> None:
+        """Register scoped ``<caller>::<property>.<method>`` keys from Kotlin
+        properties.
+
+        A Kotlin property is declared either by a primary-constructor
+        ``val``/``var`` parameter or by a class-body ``property_declaration``;
+        both reach the receiver the same two ways, bare (``owners.findAll()``)
+        and through ``this`` (``this.owners.findAll()``). KotlinParser's
+        ``extract_call_name`` yields ``owners.findAll`` and
+        ``this.owners.findAll`` respectively, so both key shapes are
+        registered. Scoped to the declaring class's own methods in this file —
+        never a bare key — so ``owners`` binds to the property's declared type
+        and not to a same-named method on another class, and so other
+        languages' resolution is unaffected (mirrors Java).
+        """
+        for declaring_class, property_name, type_name in extract_kotlin_property_types(
+            root_node, self._get_node_text_simple
+        ):
+            targets = [
+                comp
+                for comp in methods_by_class_suffix.get(type_name, ())
+                if comp.language == "kotlin"
+            ]
+            local_targets = [
+                comp for comp in targets if comp.file_path == file_component.file_path
+            ]
+            if local_targets:
+                targets = local_targets
+            elif len({comp.file_path for comp in targets}) > 1:
+                # Ambiguous across files with no local declaration to prefer:
+                # register nothing rather than let build order pick a winner.
+                continue
+            if not targets:
+                continue
+            for caller in methods_by_class_suffix.get(declaring_class, ()):
+                if caller.language != "kotlin" or caller.file_path != file_component.file_path:
+                    continue
+                for target_comp in targets:
+                    method = target_comp.get_simple_name()
+                    component_lookup[f"{caller.id}::{property_name}.{method}"] = target_comp.id
+                    component_lookup[
+                        f"{caller.id}::this.{property_name}.{method}"
+                    ] = target_comp.id
 
     def _extract_instance_assignments(
         self,
