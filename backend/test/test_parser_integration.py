@@ -1842,7 +1842,7 @@ class TestDeepNestingDoSGuard:
         from src.core.tree_sitter_wrapper import TreeSitterWrapper
 
         depth = get_positive_int("analysis.max_ast_depth") * 4
-        source = "x = " + "(" * depth + "1" + ")" * depth + "\n"
+        source = "".join(f"{' ' * i}if True:\n" for i in range(depth)) + " " * depth + "pass\n"
         deep_file = tmp_path / "deep.py"
         deep_file.write_text(source)
 
@@ -1850,6 +1850,21 @@ class TestDeepNestingDoSGuard:
 
         assert result.components == []
         assert any("maximum depth" in err for err in result.parse_errors)
+
+    def test_deeply_nested_expression_is_skipped_alone(self, tmp_path):
+        """A deeply nested expression is skipped, not the declarations around it."""
+        from src.core.config import get_positive_int
+        from src.core.tree_sitter_wrapper import TreeSitterWrapper
+
+        depth = get_positive_int("analysis.max_ast_depth") * 4
+        source = "x = " + "(" * depth + "1" + ")" * depth + "\n"
+        deep_file = tmp_path / "deep.py"
+        deep_file.write_text(source)
+
+        result = TreeSitterWrapper().parse_file(deep_file, "python")
+
+        assert [c.name.split(".", 1)[-1] for c in result.components] == ["x"]
+        assert any("line 1" in err for err in result.parse_errors)
 
     def test_tree_depth_helpers_are_iterative(self):
         """Depth check and node count survive a tree deeper than the stack."""

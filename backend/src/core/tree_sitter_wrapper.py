@@ -519,9 +519,36 @@ class TreeSitterWrapper:
             parse_errors = []
             parser_diagnostics: list[ParseDiagnostic] = []
 
+            extraction_source = source_code
             try:
                 if language in self.language_parsers:
-                    if self._tree_exceeds_depth(root_node, self.max_ast_depth):
+                    skipped: list[str] = []
+                    too_deep = self._tree_exceeds_depth(root_node, self.max_ast_depth)
+                    if too_deep:
+                        # One over-long expression (``a + a + ...``) must not
+                        # take every declaration of the file with it. Replace
+                        # only such expression spans with a same-length
+                        # placeholder and parse again. The depth check below
+                        # runs on the tree the extractors will actually see, so
+                        # they never recurse past the limit.
+                        sanitized, skipped = self._neutralize_deep_expressions(
+                            root_node, source_code, self.max_ast_depth
+                        )
+                        if skipped:
+                            try:
+                                retry_tree = parser.parse(sanitized)
+                            except Exception:
+                                retry_tree = None
+                            if retry_tree is not None and not self._tree_exceeds_depth(
+                                retry_tree.root_node, self.max_ast_depth
+                            ):
+                                tree = retry_tree
+                                root_node = retry_tree.root_node
+                                too_deep = False
+                                for note in skipped:
+                                    parse_errors.append(note)
+                                    logger.warning(f"{note}: {file_path}")
+                    if too_deep:
                         message = (
                             f"Syntax tree exceeds maximum depth ({self.max_ast_depth}); "
                             "skipping component extraction to avoid stack exhaustion"
@@ -536,7 +563,7 @@ class TreeSitterWrapper:
                         language_parser._scheme = self._run_scheme
                         try:
                             components = language_parser.extract_components(
-                                root_node, source_code, file_path
+                                root_node, extraction_source, file_path
                             )
                         finally:
                             # Drained in a finally so what the parser recorded
@@ -583,6 +610,78 @@ class TreeSitterWrapper:
                 f"Parsed {file_path}: {len(components)} components, {len(parse_errors)} errors"
             )
             return result
+
+    # Node types that are expression wrappers but also carry declarations
+    # (a function literal's body can declare named functions), so a run of
+    # expression nodes is never extended through them.
+    _DECLARATION_BEARING_EXPRESSIONS = frozenset(
+        {
+            "function_expression",
+            "anonymous_function_expression",
+            "lambda_expression",
+            "class_expression",
+            "object_creation_expression",
+            "anonymous_object_creation_expression",
+        }
+    )
+    _EXPRESSION_OPERATOR_TYPES = frozenset(
+        {"binary", "binary_operator", "boolean_operator", "comparison_operator", "not_operator"}
+    )
+
+    @classmethod
+    def _is_plain_expression(cls, node_type: str) -> bool:
+        """Report whether a node type is an operator/expression wrapper."""
+        if node_type in cls._DECLARATION_BEARING_EXPRESSIONS:
+            return False
+        return node_type.endswith("_expression") or node_type in cls._EXPRESSION_OPERATOR_TYPES
+
+    def _neutralize_deep_expressions(
+        self, root_node: Any, source_code: bytes, limit: int
+    ) -> "tuple[bytes, list[str]]":
+        """Blank the expression runs that push the tree past ``limit``.
+
+        For every node first reaching depth ``limit + 1`` the contiguous run of
+        expression ancestors above it is located (an operator chain nests one
+        level per term). Each distinct run is overwritten with ``0`` followed by
+        spaces, newlines kept, so byte offsets and line numbers are unchanged.
+        A run that is not an expression (nested declarations or blocks) is left
+        alone: blanking cannot shrink it, the caller's depth re-check still
+        fails, and the file is refused as before.
+
+        Returns:
+            (source with the runs blanked, one note per blanked run)
+        """
+        spans: list[tuple[int, int, int]] = []  # start byte, end byte, 1-based line
+        stack = [(root_node, 1)]
+        while stack:
+            current, depth = stack.pop()
+            if depth == limit + 1:
+                if any(a <= current.start_byte and current.end_byte <= b for a, b, _ in spans):
+                    continue
+                top = None
+                ancestor = current.parent
+                while ancestor is not None and self._is_plain_expression(ancestor.type):
+                    top = ancestor
+                    ancestor = ancestor.parent
+                if top is not None:
+                    spans.append((top.start_byte, top.end_byte, top.start_point[0] + 1))
+                continue
+            for child in current.children:
+                stack.append((child, depth + 1))
+        if not spans:
+            return source_code, []
+        buffer = bytearray(source_code)
+        notes = []
+        for start, end, line in sorted(spans):
+            for i in range(start, end):
+                if buffer[i] != 0x0A:
+                    buffer[i] = 0x20
+            buffer[start] = ord("0")
+            notes.append(
+                f"Expression at line {line} nests deeper than the maximum depth "
+                f"({limit}); skipped it and extracted the rest of the file"
+            )
+        return bytes(buffer), notes
 
     def _tree_exceeds_depth(self, node: Any, limit: int) -> bool:
         """Report whether the syntax tree nests deeper than ``limit``.
