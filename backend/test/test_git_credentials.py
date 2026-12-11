@@ -489,6 +489,35 @@ def test_route_save_azure_devops_needs_an_organization_name(store, monkeypatch, 
     assert not store.has("ado-noorg-user", "azure_devops")
 
 
+@pytest.mark.parametrize(
+    "response, message",
+    [
+        # A mistyped organization: 400 naming it, not a 502.
+        (_Resp(404), "organization 'contso' was not found"),
+        # The anonymous identity: the "another organization" hint reaches the user.
+        (
+            _Resp(200, {"authenticatedUser": {"descriptor": "System:PublicAccess;x"}}),
+            "token for another organization",
+        ),
+    ],
+)
+def test_route_save_azure_devops_passes_the_reason_to_the_user(
+    store, monkeypatch, response, message
+):
+    _as_user(monkeypatch, store, "ado-reason-user")
+    body = gc_routes.GitCredentialRequest(
+        username="u",
+        token="pat",  # nosec B106
+        organization="contso",
+    )
+    with _ado_enabled(), patch("httpx.get", return_value=response):
+        with pytest.raises(HTTPException) as ei:
+            asyncio.run(gc_routes.save_git_credential("azure_devops", body, MagicMock()))
+    assert ei.value.status_code == 400
+    assert message in ei.value.detail
+    assert not store.has("ado-reason-user", "azure_devops")
+
+
 def test_route_save_ignores_an_organization_for_other_providers(store, monkeypatch):
     _as_user(monkeypatch, store, "gh-org-user")
     body = gc_routes.GitCredentialRequest(

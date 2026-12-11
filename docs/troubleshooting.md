@@ -65,6 +65,9 @@
   that organization. A PAT for another organization is reported as invalid.
   A repository in a different organization gets no token, so it reads as
   private and is refused.
+- Azure DevOps refresh or delete refused on a repository you maintain: CodeKB
+  could not read your write-level permissions (the service log says why), so
+  your repositories are read-only. It checks again within 5 minutes.
 
 **A Dart class is missing**
 - Expected if it uses a declaring constructor. See [Languages → Dart](languages.md#dart).

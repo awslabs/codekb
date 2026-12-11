@@ -15,13 +15,15 @@ from typing import TYPE_CHECKING, Any, Optional
 from ..core.config import get_config
 from ..core.logging_utils import StorageError, get_logger
 from ..gitcreds.providers import (
+    PartialListing,
     ProviderError,
     ProviderListingUnsupported,
     TokenInvalid,
     get_provider,
     list_accessible_repos,
     provider_for_host,
-    saved_token_matches_repo,
+    requires_organization,
+    saved_token_matches_host,
 )
 from ..gitcreds.store import GitCredentialStore
 from . import ladder
@@ -35,6 +37,11 @@ if TYPE_CHECKING:
     from .context import AuthContext
 
 logger = get_logger(__name__)
+
+# How long a PartialListing (write levels unreadable, every repo read-only) is
+# cached, instead of the full cache age, so a passing provider failure doesn't
+# block refresh and delete for hours.
+_PARTIAL_LISTING_MAX_AGE_MS = 5 * 60 * 1000
 
 
 def _log_decision(
@@ -152,16 +159,25 @@ def repo_level(
         ctx.expired_providers.add(provider_id)
         _log_level(provider_id, "expired", "miss")
         raise CredentialExpired(provider_id)
-    # Only use the token if it was saved for this repo's host (and, for Azure
-    # DevOps, organization): never send a cloud token to a self-hosted host or
-    # vice versa.
-    if not token or not saved_token_matches_repo(provider_id, saved_host, git_url or "", saved_org):
+    # Only use the token if it was saved for this repo's host: never send a cloud
+    # token to a self-hosted host or vice versa. An Azure DevOps token saved
+    # without an organization can't be used at all.
+    if (
+        not token
+        or not saved_token_matches_host(provider_id, saved_host, git_url or "")
+        or (requires_organization(provider_id) and not saved_org)
+    ):
         # Negatively cache the empty result so a tokenless caller stops re-reading
         # the store per private space. Cleared on token save/delete (invalidate_user).
         cache.put(cache_key, {})
         _log_level(provider_id, "no_token", "skip")
         return ladder.NONE
 
+    # The cache entry is the listing for the caller's token on this host. For
+    # Azure DevOps that is the saved organization's repos, whichever repo asked:
+    # the token only goes to its own organization, and a repo in another
+    # organization is simply absent from the listing. (Caching an empty result
+    # here would hide every repo in the saved organization too.)
     try:
         listed = list_accessible_repos(provider_id, token, host, organization=saved_org)
     except TokenInvalid as e:
@@ -178,7 +194,9 @@ def repo_level(
     except ProviderError as e:
         _log_level(provider_id, "unavailable", "miss")
         raise AuthorizationUnavailable(provider=provider_id) from e
-    cache.put(cache_key, listed)
+    # A listing whose write levels couldn't be read is kept only briefly.
+    partial = isinstance(listed, PartialListing)
+    cache.put(cache_key, listed, max_age_ms=_PARTIAL_LISTING_MAX_AGE_MS if partial else None)
 
     level = _map_level(provider_id, listed.get(key)) if key in listed else ladder.NONE
     _log_level(provider_id, level, "miss")

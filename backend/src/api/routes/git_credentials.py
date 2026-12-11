@@ -119,8 +119,9 @@ async def save_git_credential(provider: str, body: GitCredentialRequest, request
 
     try:
         identity = _validate(adapter, body.token, host, organization)
-    except TokenInvalid:
-        raise HTTPException(status_code=400, detail="Invalid or expired token")
+    except TokenInvalid as e:
+        # The adapter's message, e.g. Azure DevOps naming an unknown organization.
+        raise HTTPException(status_code=400, detail=str(e) or "Invalid or expired token")
     except ProviderError as e:
         # Provider unreachable / unexpected status — not the user's fault.
         raise HTTPException(status_code=502, detail=str(e))

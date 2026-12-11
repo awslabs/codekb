@@ -22,7 +22,8 @@ infrastructure together.
   as for GitHub, and enter the organization the token is for. The token is only
   sent to that organization. Visibility is read from the project, and
   maintainer actions map to the Edit policies and Manage permissions repository
-  permissions. Azure DevOps Server and SSH URLs are not supported.
+  permissions. The Clone dialog URL and the short `/{org}/_git/{repo}` form are
+  both accepted. Azure DevOps Server and SSH URLs are not supported.
 
 ### Fixed
 

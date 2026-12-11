@@ -14,6 +14,7 @@ from src.authz.errors import (
     ReadDenied,
     WriteDenied,
 )
+from src.gitcreds.providers import PartialListing
 
 PRIVATE = {"git_url": "https://github.com/o/r.git", "visibility": "private"}
 PUBLIC = {"git_url": "https://github.com/o/r.git", "visibility": "public"}
@@ -406,11 +407,50 @@ def test_azure_devops_listing_uses_the_saved_organization():
     assert list_mock.call_args.kwargs == {"organization": "contoso"}
 
 
-def test_azure_devops_token_is_not_used_for_another_organization():
-    with gate(store=OrgStore("contoso"), providers=("azure_devops",)) as (_, list_mock):
+def test_another_organizations_repo_is_denied_without_sending_the_token_there():
+    # The token is only used to list its own organization; the other
+    # organization's repo is absent from that listing, so it is denied.
+    listed = {"dev.azure.com/contoso/mgmt/_git/infra": {"read": True}}
+    with gate(store=OrgStore("contoso"), listed=listed, providers=("azure_devops",)) as (
+        _,
+        list_mock,
+    ):
         with pytest.raises(ReadDenied):
             repo_access.can_read(_ctx(), ADO_OTHER_ORG)
-    list_mock.assert_not_called()
+    assert list_mock.call_args.kwargs == {"organization": "contoso"}
+
+
+@pytest.mark.parametrize("recheck_denied", [False, True])
+def test_another_organizations_repo_does_not_empty_the_cache(recheck_denied):
+    # Review repro: with a cached listing for contoso, a private fabrikam repo
+    # (create's re-check, or another user's space in a list) must not replace
+    # the cached listing with an empty one and hide every contoso repo.
+    listed = {"dev.azure.com/contoso/mgmt/_git/infra": {"read": True}}
+    with gate(store=OrgStore("contoso"), listed=listed, providers=("azure_devops",)) as (
+        store,
+        list_mock,
+    ):
+        ctx = _ctx()
+        repo_access.can_read(ctx, ADO_PRIVATE)  # caches the contoso listing
+        with pytest.raises(ReadDenied):
+            repo_access.can_read(ctx, ADO_OTHER_ORG, recheck_denied=recheck_denied)
+        repo_access.can_read(ctx, ADO_PRIVATE)  # still allowed
+    assert all(c.kwargs == {"organization": "contoso"} for c in list_mock.call_args_list)
+    assert list_mock.call_count == (2 if recheck_denied else 1)
+
+
+def test_another_organizations_repo_on_a_cold_cache_caches_the_own_listing():
+    listed = {"dev.azure.com/contoso/mgmt/_git/infra": {"read": True}}
+    with gate(store=OrgStore("contoso"), listed=listed, providers=("azure_devops",)) as (
+        store,
+        list_mock,
+    ):
+        ctx = _ctx()
+        with pytest.raises(ReadDenied):
+            repo_access.can_read(ctx, ADO_OTHER_ORG)  # first private space checked
+        repo_access.can_read(ctx, ADO_PRIVATE)  # served from the cached listing
+    assert list_mock.call_count == 1
+    assert store.state_calls == 1
 
 
 def test_azure_devops_token_saved_without_an_organization_is_not_used():
@@ -418,6 +458,22 @@ def test_azure_devops_token_saved_without_an_organization_is_not_used():
         with pytest.raises(ReadDenied):
             repo_access.can_read(_ctx(), ADO_PRIVATE)
     list_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("partial, relists", [(True, True), (False, False)])
+def test_a_partial_listing_is_cached_only_briefly(partial, relists):
+    # Write levels unreadable (every repo read-only) → kept for minutes, not the
+    # full cache age, so a passing failure doesn't block refresh for hours.
+    listing = {"github.com/o/r": READ_PERM}
+    with gate() as (_, list_mock):
+        list_mock.return_value = PartialListing(listing) if partial else dict(listing)
+        clock = [1000.0]
+        with patch("src.authz.cache.time.monotonic", side_effect=lambda: clock[0]):
+            ctx = _ctx()
+            repo_access.can_read(ctx, PRIVATE)
+            clock[0] += 6 * 60  # six minutes later
+            repo_access.can_read(ctx, PRIVATE)
+    assert list_mock.call_count == (2 if relists else 1)
 
 
 # ── recheck_denied (create path) ────────────────────────────────────────────

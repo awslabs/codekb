@@ -45,6 +45,7 @@ from ..gitcreds.providers import (
     VisibilityError,
     get_provider,
     get_visibility,
+    normalize_azure_devops_url,
 )
 from ..gitcreds.resolver import resolve_repo_credential
 from ..authz.classify import effective_visibility
@@ -404,6 +405,11 @@ def validate_git_url(git_url: str) -> str:
     # rejecting the URL users copy. Any other userinfo still goes through the
     # credential check below.
     candidate, parts = _strip_azure_devops_org_user(candidate, parts, hostname)
+    # Azure DevOps also accepts a short /{org}/_git/{repo} path for a repo in the
+    # project of the same name. Store the full form so the space's repo key
+    # matches the provider's repo listing.
+    candidate = normalize_azure_devops_url(candidate)
+    parts = urlparse(candidate)
 
     # A password is always a secret, whatever the scheme. A bare username is only
     # a secret over http(s); the "git" in ssh://git@host is a user name, not one.

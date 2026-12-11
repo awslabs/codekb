@@ -36,7 +36,8 @@ class RepoAccessCache:
     def __init__(self, max_age_ms: Optional[int] = None, maxsize: Optional[int] = None) -> None:
         if maxsize is not None and maxsize < 1:
             raise ValueError(f"maxsize must be >= 1, got {maxsize}")
-        self._store: "OrderedDict[CacheKey, tuple[float, Any]]" = OrderedDict()
+        # key -> (stored_at_ms, value, per-entry max age in ms or None for the default)
+        self._store: "OrderedDict[CacheKey, tuple[float, Any, Optional[float]]]" = OrderedDict()
         self._lock = threading.Lock()
         self._max_age_ms = max_age_ms
         self._maxsize = maxsize
@@ -65,17 +66,21 @@ class RepoAccessCache:
             entry = self._store.get(key, _MISS)
             if entry is _MISS:
                 return _MISS
-            stored_at, value = entry  # type: ignore[misc]
-            if now - stored_at > self._ttl_ms():
+            stored_at, value, max_age_ms = entry  # type: ignore[misc]
+            if now - stored_at > (max_age_ms if max_age_ms is not None else self._ttl_ms()):
                 self._store.pop(key, None)
                 return _MISS
             self._store.move_to_end(key)
             return value
 
-    def put(self, key: CacheKey, value: Any) -> None:
+    def put(self, key: CacheKey, value: Any, max_age_ms: Optional[float] = None) -> None:
+        """Store ``value``. ``max_age_ms`` keeps this entry for less than the
+        configured age; it is capped at that age, never longer."""
         now = time.monotonic() * 1000.0
+        if max_age_ms is not None:
+            max_age_ms = min(max_age_ms, self._ttl_ms())
         with self._lock:
-            self._store[key] = (now, value)
+            self._store[key] = (now, value, max_age_ms)
             self._store.move_to_end(key)
             while len(self._store) > self._capacity():
                 self._store.popitem(last=False)

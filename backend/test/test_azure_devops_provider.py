@@ -22,12 +22,14 @@ from src.authz.repo_access import _map_level
 from src.gitcreds import providers
 from src.gitcreds.providers import (
     AzureDevOpsProvider,
+    PartialListing,
     ProviderError,
     TokenInvalid,
     VisibilityError,
     get_provider,
     get_visibility,
     list_accessible_repos,
+    normalize_azure_devops_url,
     saved_token_matches_repo,
     validate_provider_config,
 )
@@ -174,6 +176,14 @@ def test_validate_token_server_error_is_provider_error():
     assert not isinstance(ei.value, TokenInvalid)
 
 
+def test_validate_token_unknown_organization_names_it():
+    # A mistyped organization answers 404: something the user can fix, not a 502.
+    with _config():
+        with patch("httpx.get", return_value=_Resp(404)):
+            with pytest.raises(TokenInvalid, match="organization 'contso' was not found"):
+                AzureDevOpsProvider().validate_token("tok", organization="contso")
+
+
 @pytest.mark.parametrize("organization", [None, "", "a/b"])
 def test_validate_token_without_a_valid_organization_makes_no_call(organization):
     with _config():
@@ -283,10 +293,10 @@ _REPOS = {
 }
 
 
-def _fake_get(namespace_status=200, namespace_body=None, repos_status=200):
+def _fake_get(namespace_status=200, namespace_body=None, repos_status=200, repos_body=None):
     def get(url, headers=None, params=None, timeout=None):
         if url.endswith("/_apis/git/repositories"):
-            return _Resp(repos_status, _REPOS)
+            return _Resp(repos_status, repos_body or _REPOS)
         if "/_apis/securitynamespaces/" in url:
             body = namespace_body or {
                 "value": [{"actions": [{"name": n, "bit": b} for n, b in _BITS.items()]}]
@@ -297,17 +307,25 @@ def _fake_get(namespace_status=200, namespace_body=None, repos_status=200):
     return get
 
 
-def _fake_post(granted, status=200):
-    """Answer each evaluation True when its bit is in ``granted[token]``."""
+def _fake_post(granted, status=200, reverse=False, upper=False, drop=0):
+    """Answer each evaluation True when its bit is in ``granted[token]``. Results
+    echo the token and bit; ``reverse``, ``upper`` and ``drop`` change their order,
+    the token's case, and how many come back."""
 
     def post(url, headers=None, params=None, json=None, timeout=None):
         assert url.endswith("/_apis/security/permissionevaluationbatch")
         assert json["alwaysAllowAdministrators"] is False
         results = [
-            {**e, "value": e["permissions"] in granted.get(e["token"], set())}
+            {
+                **e,
+                "token": e["token"].upper() if upper else e["token"],
+                "value": e["permissions"] in granted.get(e["token"], set()),
+            }
             for e in json["evaluations"]
         ]
-        return _Resp(status, {"evaluations": results})
+        if reverse:
+            results.reverse()
+        return _Resp(status, {"evaluations": results[drop:]})
 
     return post
 
@@ -351,14 +369,108 @@ def test_missing_namespace_bits_fall_back_to_read_only_without_a_post():
     assert all(_map_level("azure_devops", v) == ladder.READ for v in repos.values())
 
 
-def test_permission_check_401_is_token_invalid():
+def test_permission_check_401_falls_back_to_read_only_and_keeps_the_token():
+    # The token just listed repos; a 401 from the optional permission API may be
+    # a missing scope, so it must not be read as an expired token.
     with _config():
         with (
             patch("httpx.get", side_effect=_fake_get()),
             patch("httpx.post", side_effect=_fake_post({}, status=401)),
         ):
-            with pytest.raises(TokenInvalid):
+            repos = list_accessible_repos("azure_devops", "tok", organization=ORG)
+    assert isinstance(repos, PartialListing)
+    assert all(_map_level("azure_devops", v) == ladder.READ for v in repos.values())
+
+
+def test_security_namespace_401_falls_back_to_read_only_without_a_post():
+    with _config():
+        with (
+            patch("httpx.get", side_effect=_fake_get(namespace_status=401)),
+            patch("httpx.post") as post,
+        ):
+            repos = list_accessible_repos("azure_devops", "tok", organization=ORG)
+        post.assert_not_called()
+    assert isinstance(repos, PartialListing)
+
+
+def test_full_permission_check_is_not_a_partial_listing():
+    with _config():
+        with (
+            patch("httpx.get", side_effect=_fake_get()),
+            patch("httpx.post", side_effect=_fake_post({})),
+        ):
+            repos = list_accessible_repos("azure_devops", "tok", organization=ORG)
+    assert not isinstance(repos, PartialListing)
+
+
+def test_batch_results_are_matched_by_token_not_position():
+    granted = {"repoV2/p1/r1": {2048}}  # edit policies on infra only
+    with _config():
+        with (
+            patch("httpx.get", side_effect=_fake_get()),
+            patch("httpx.post", side_effect=_fake_post(granted, reverse=True, upper=True)),
+        ):
+            repos = list_accessible_repos("azure_devops", "tok", organization=ORG)
+    assert (
+        _map_level("azure_devops", repos[f"dev.azure.com/{ORG}/mgmt/_git/infra"]) == ladder.MAINTAIN
+    )
+    assert _map_level("azure_devops", repos[f"dev.azure.com/{ORG}/mgmt/_git/docs"]) == ladder.READ
+
+
+def test_a_missing_batch_result_falls_back_to_read_only():
+    granted = {"repoV2/p1/r1": {2048}}
+    with _config():
+        with (
+            patch("httpx.get", side_effect=_fake_get()),
+            patch("httpx.post", side_effect=_fake_post(granted, drop=1)),
+        ):
+            repos = list_accessible_repos("azure_devops", "tok", organization=ORG)
+    assert isinstance(repos, PartialListing)
+    assert all(_map_level("azure_devops", v) == ladder.READ for v in repos.values())
+
+
+def test_read_is_not_evaluated():
+    # Being listed proves read access, so only the three write-level bits are asked.
+    with _config():
+        with (
+            patch("httpx.get", side_effect=_fake_get()),
+            patch("httpx.post", side_effect=_fake_post({})) as post,
+        ):
+            list_accessible_repos("azure_devops", "tok", organization=ORG)
+    asked = [e["permissions"] for e in post.call_args.kwargs["json"]["evaluations"]]
+    assert sorted(set(asked)) == [4, 2048, 8192]
+    assert len(asked) == 3 * len(_REPOS["value"])
+
+
+def test_non_json_repository_list_is_a_provider_error_not_a_bad_token():
+    class _NotJson(_Resp):
+        def json(self):
+            raise ValueError("not json")
+
+    with _config():
+        with patch("httpx.get", return_value=_NotJson(200)):
+            with pytest.raises(ProviderError) as ei:
                 list_accessible_repos("azure_devops", "tok", organization=ORG)
+    assert not isinstance(ei.value, TokenInvalid)
+
+
+def test_short_remote_url_is_keyed_as_the_full_form():
+    body = {
+        "value": [
+            {
+                "id": "r9",
+                "remoteUrl": f"https://{ORG}@dev.azure.com/{ORG}/_git/Tools",
+                "project": {"id": "p9"},
+            }
+        ]
+    }
+    with _config():
+        with (
+            patch("httpx.get", side_effect=_fake_get(repos_body=body)),
+            patch("httpx.post", side_effect=_fake_post({})),
+        ):
+            repos = list_accessible_repos("azure_devops", "tok", organization=ORG)
+    assert set(repos) == {f"dev.azure.com/{ORG}/tools/_git/tools"}
 
 
 def test_repo_listing_401_is_token_invalid():
@@ -409,6 +521,39 @@ def _allow_dev_azure(monkeypatch):
 def test_clone_dialog_url_has_the_org_user_name_removed(_allow_dev_azure):
     url = f"https://{ORG}@dev.azure.com/{ORG}/mgmt/_git/infra"
     assert validate_git_url(url) == REPO_URL
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"https://dev.azure.com/{ORG}/_git/tools",
+        f"https://{ORG}@dev.azure.com/{ORG}/_git/tools",
+        f"https://dev.azure.com/{ORG}/_git/tools.git",
+    ],
+)
+def test_short_url_is_stored_in_the_full_form(_allow_dev_azure, url):
+    # /{org}/_git/{repo} names the repo in the project of the same name. The full
+    # form matches the repo key the provider's listing uses.
+    assert validate_git_url(url) == f"https://dev.azure.com/{ORG}/tools/_git/tools"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        REPO_URL,
+        "https://github.com/contoso/_git/tools",
+        f"https://dev.azure.com/{ORG}/mgmt/_git/infra/extra",
+    ],
+)
+def test_normalize_leaves_other_urls_alone(url):
+    assert normalize_azure_devops_url(url) == url
+
+
+def test_short_url_visibility_uses_the_project_of_the_same_name():
+    with _config():
+        with patch("httpx.get", return_value=_Resp(200, {"visibility": "private"})) as get:
+            assert get_visibility(f"https://dev.azure.com/{ORG}/_git/tools", "tok") == "private"
+    assert _call_url(get) == f"https://dev.azure.com/{ORG}/_apis/projects/tools?api-version=7.1"
 
 
 @pytest.mark.parametrize(
