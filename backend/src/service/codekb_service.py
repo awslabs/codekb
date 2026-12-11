@@ -155,6 +155,11 @@ def overview_generation_enabled() -> bool:
     return bool(require_config("features.overview_generation_enabled"))
 
 
+def agent_hopper_enabled() -> bool:
+    """Whether the Agent Hopper chat (chat and impact analysis) is enabled."""
+    return bool(require_config("features.agent_hopper_enabled"))
+
+
 def git_private_addresses_allowed() -> bool:
     """Whether a Git host may resolve to a private or loopback address.
 
