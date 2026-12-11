@@ -18,6 +18,10 @@ infrastructure together.
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
 
+### Changed
+
+- Go and shared parser errors that were swallowed are now logged at DEBUG.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
