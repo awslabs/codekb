@@ -56,6 +56,7 @@ the same as in the Web UI.
 | `load_knowledge_base` | Checks a saved knowledge base and reports its summary |
 | `list_spaces`, `get_space_details` | Lists spaces, or describes one |
 | `list_hyperspaces`, `get_hyperspace_details` | Lists hyperspaces, or describes one with its spaces |
+| `get_space_overview`, `get_hyperspace_overview` | Reads one generated overview document. Space `doc_key`: `business_overview`, `application_architecture`, `technology_stack`, `deployment_architecture`. Hyperspace `doc_key`: `system_overview`, `space_interconnections` |
 
 ## First query
 

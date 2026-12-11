@@ -19,6 +19,8 @@ from .tools.query_tools import (
     list_hyperspaces,
     get_space_details,
     get_hyperspace_details,
+    get_space_overview,
+    get_hyperspace_overview,
 )
 from .tools.flow_tools import trace_flow, show_dependencies, get_call_graph_with_source
 from .tools.vector_tools import get_component_from_description
@@ -109,6 +111,8 @@ mcp.tool()(list_spaces)
 mcp.tool()(list_hyperspaces)
 mcp.tool()(get_space_details)
 mcp.tool()(get_hyperspace_details)
+mcp.tool()(get_space_overview)
+mcp.tool()(get_hyperspace_overview)
 mcp.tool()(get_component_from_description)
 
 

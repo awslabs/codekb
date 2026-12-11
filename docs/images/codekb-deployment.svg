@@ -219,7 +219,7 @@
   <g transform="translate(782 910)"><rect width="56" height="56" rx="12" fill="#ED7100"/><use href="#i-plug" x="8" y="8" width="40" height="40" color="#FFFFFF"/></g>
   <text x="852" y="936" class="ttl">MCP server</text>
   <text x="852" y="959" class="mono">/mcp</text>
-  <text x="782" y="1012" class="sm">Streamable HTTP, 14 tools:</text>
+  <text x="782" y="1012" class="sm">Streamable HTTP, 16 tools:</text>
   <text x="782" y="1036" class="sm">search, flows, call graphs…</text>
 
   <!-- Analysis pipeline -->
