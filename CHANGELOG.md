@@ -17,6 +17,14 @@ infrastructure together.
 
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
+- MCP tools `get_space_overview` and `get_hyperspace_overview` read the
+  generated overview documents of a space or hyperspace, with the same access
+  checks as the REST overview routes.
+
+### Fixed
+
+- The `list_hyperspaces` tool description no longer says `get_hyperspace_details`
+  returns the synthesized overview; it points to `get_hyperspace_overview`.
 
 ## [1.2.0] - 2026-12-01
 
