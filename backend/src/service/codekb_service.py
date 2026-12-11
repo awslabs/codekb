@@ -39,7 +39,15 @@ from ..core.file_utils import LEGACY_DEFAULT_EXCLUDE_PATTERNS, discard_directory
 from ..core.language_directive import LanguageDirective, resolve_language_directive
 from ..core.logging_utils import ConfigurationError, get_logger
 from ..core.token_usage import operation_usage
-from ..gitcreds.providers import ProviderError, VisibilityError, get_provider, get_visibility
+from ..gitcreds.providers import (
+    AZURE_DEVOPS_HOST,
+    ProviderError,
+    VisibilityError,
+    azure_devops_url_problem,
+    get_provider,
+    get_visibility,
+    normalize_azure_devops_url,
+)
 from ..gitcreds.resolver import resolve_repo_credential
 from ..authz.classify import effective_visibility
 from ..authz.repo_key import repo_key
@@ -393,6 +401,17 @@ def validate_git_url(git_url: str) -> str:
     # name does not resolve onto an internal, loopback or metadata address.
     _assert_git_host_resolves_safely(hostname, allowlist)
 
+    # Azure DevOps's Clone dialog shows https://{org}@dev.azure.com/{org}/...
+    # That user name is the organization, not a secret, so drop it instead of
+    # rejecting the URL users copy. Any other userinfo still goes through the
+    # credential check below.
+    candidate, parts = _strip_azure_devops_org_user(candidate, parts, hostname)
+    # Azure DevOps also accepts a short /{org}/_git/{repo} path for a repo in the
+    # project of the same name. Store the full form so the space's repo key
+    # matches the provider's repo listing.
+    candidate = normalize_azure_devops_url(candidate)
+    parts = urlparse(candidate)
+
     # A password is always a secret, whatever the scheme. A bare username is only
     # a secret over http(s); the "git" in ssh://git@host is a user name, not one.
     if (
@@ -405,7 +424,34 @@ def validate_git_url(git_url: str) -> str:
             "CODEKB_ALLOW_CREDENTIALS_IN_GIT_URL=true.)"
         )
 
+    # After the credential check, so a URL with a token in it is told about that
+    # first.
+    ado_problem = azure_devops_url_problem(candidate)
+    if ado_problem:
+        raise ServiceError(ado_problem)
+
     return candidate
+
+
+def _strip_azure_devops_org_user(candidate: str, parts: Any, hostname: str) -> tuple[str, Any]:
+    """``(url, parsed)`` with an Azure DevOps ``{org}@`` user name removed.
+
+    Only a bare user name equal to the URL's first path segment (the
+    organization) on dev.azure.com over https is removed; anything else is
+    returned unchanged for the credential check to judge.
+    """
+    if (
+        parts.scheme.lower() != "https"
+        or hostname.lower() != AZURE_DEVOPS_HOST
+        or not parts.username
+        or parts.password is not None
+    ):
+        return candidate, parts
+    first_segment = parts.path.strip("/").split("/", 1)[0]
+    if unquote(parts.username).lower() != unquote(first_segment).lower():
+        return candidate, parts
+    stripped = parts._replace(netloc=parts.netloc.rsplit("@", 1)[1]).geturl()
+    return stripped, urlparse(stripped)
 
 
 def validate_git_host(host: str) -> str:
@@ -473,12 +519,15 @@ def _slugify_to_space_id(raw: str) -> str:
 
 
 def resolve_git_auth(git_url: str, actor_sub: str | None) -> tuple[str | None, str | None]:
-    """Resolve ``(host, http.extraHeader value)`` for cloning ``git_url`` as ``actor_sub``.
+    """Resolve ``(scope, http.extraHeader value)`` for cloning ``git_url`` as ``actor_sub``.
 
-    Returns ``(host, None)`` when there is no usable credential — the caller then
-    clones credential-free, exactly as before. Never raises: a missing/expired
-    credential or a KMS error degrades to no-auth, and a private clone then fails
-    loud downstream with the normal access error.
+    ``scope`` is the URL prefix (without scheme) the header is bound to: the
+    host, or a narrower ``host/path`` when the provider asks for one (Azure
+    DevOps binds to the organization path, since all organizations share one
+    host). Returns ``(host, None)`` when there is no usable credential — the
+    caller then clones credential-free, exactly as before. Never raises: a
+    missing/expired credential or a KMS error degrades to no-auth, and a private
+    clone then fails loud downstream with the normal access error.
     """
     host = urlparse(git_url).hostname if git_url else None
     if not host or not actor_sub:
@@ -487,7 +536,9 @@ def resolve_git_auth(git_url: str, actor_sub: str | None) -> tuple[str | None, s
         provider, token = resolve_repo_credential(actor_sub, git_url)
         if provider is None or not token:
             return host, None
-        return host, provider.git_auth_header(token)
+        scope_for = getattr(provider, "git_auth_scope", None)
+        scope = scope_for(git_url) if scope_for is not None else host
+        return scope, provider.git_auth_header(token)
     except Exception as e:  # never let auth resolution break the clone path
         logger.warning(f"Git auth resolution failed for host '{host}': {e}")
         return host, None
@@ -542,8 +593,9 @@ def _git_env(auth_host: str | None = None, auth_header: str | None = None) -> di
 
     The base env (``_GIT_SUBPROCESS_ENV``) is credential-free and hardened. When
     a token is available for the repo's host, add a SECOND git config pair binding
-    an ``http.extraHeader`` to that exact host: the credential is sent only to
-    that host, is never written to ``.git/config``, and never appears in argv.
+    an ``http.extraHeader`` to that exact host (or ``host/path`` prefix, which git
+    matches on whole path segments): the credential is sent only there, is never
+    written to ``.git/config``, and never appears in argv.
     """
     if not (auth_host and auth_header):
         # No credential to inject — reuse the hardened singleton unchanged.

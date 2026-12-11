@@ -17,6 +17,21 @@ infrastructure together.
 
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
+- Azure DevOps Services as a git credentials provider (`azure_devops`). Users
+  save an organization-scoped personal access token on the Git credentials page,
+  as for GitHub, and enter the organization the token is for. The token is only
+  sent to that organization. Visibility is read from the project, and
+  maintainer actions map to the Edit policies and Manage permissions repository
+  permissions. The Clone dialog URL and the short `/{org}/_git/{repo}` form are
+  both accepted. Azure DevOps Server and SSH URLs are not supported.
+
+### Fixed
+
+- Creating a space from a private repository was refused for up to 4 hours
+  (`CODEKB_AUTHZ_REPO_CACHE_TTL_HOURS`) when the repository was created or
+  shared with the user after their permissions were cached. Create now asks the
+  git provider again before refusing. Reads of existing spaces still use the
+  cache.
 
 ## [1.2.0] - 2026-12-01
 

@@ -15,13 +15,15 @@ from typing import TYPE_CHECKING, Any, Optional
 from ..core.config import get_config
 from ..core.logging_utils import StorageError, get_logger
 from ..gitcreds.providers import (
+    PartialListing,
     ProviderError,
     ProviderListingUnsupported,
     TokenInvalid,
     get_provider,
     list_accessible_repos,
     provider_for_host,
-    saved_token_matches_repo,
+    requires_organization,
+    saved_token_matches_host,
 )
 from ..gitcreds.store import GitCredentialStore
 from . import ladder
@@ -35,6 +37,11 @@ if TYPE_CHECKING:
     from .context import AuthContext
 
 logger = get_logger(__name__)
+
+# How long a PartialListing (write levels unreadable, every repo read-only) is
+# cached, instead of the full cache age, so a passing provider failure doesn't
+# block refresh and delete for hours.
+_PARTIAL_LISTING_MAX_AGE_MS = 5 * 60 * 1000
 
 
 def _log_decision(
@@ -91,17 +98,29 @@ def _map_level(provider_id: str, native_perm: Any) -> str:
         return ladder.gitlab_level(native_perm)
     if provider_id == "bitbucket":
         return ladder.bitbucket_level(native_perm)
+    if provider_id == "azure_devops":
+        return ladder.azure_devops_level(native_perm)
     return ladder.NONE
 
 
 def repo_level(
-    ctx: "AuthContext", provider_id: str, host: Optional[str], key: str, git_url: Optional[str]
+    ctx: "AuthContext",
+    provider_id: str,
+    host: Optional[str],
+    key: str,
+    git_url: Optional[str],
+    *,
+    recheck_denied: bool = False,
 ) -> str:
     """The caller's level for one repo, via the per-user cache.
 
     Cache hit = no store read, no provider call. On a miss: flagged token →
     expired; no token → none (cached as an empty map); 401 → mark invalid +
     expired; provider error → unavailable. Expired/unavailable are never cached.
+
+    ``recheck_denied`` treats a cache hit that can't READ as a miss, so the
+    listing is fetched again once and replaces the cached one. A cached listing
+    can predate a repo the caller just created or was just granted.
     """
     # No usable credential system → only public spaces are reachable; a private
     # repo gets no access (not a 503). provider_for_host returns None when the
@@ -117,8 +136,10 @@ def repo_level(
     cached = cache.get(cache_key)
     if cached is not MISS:
         level = _map_level(provider_id, cached.get(key)) if key in cached else ladder.NONE
-        _log_level(provider_id, level, "hit")
-        return level
+        if not recheck_denied or ladder.can_read(level):
+            _log_level(provider_id, level, "hit")
+            return level
+        _log_level(provider_id, level, "hit-recheck")  # fall through to a fresh listing
 
     # Already expired this request: a list would otherwise re-read the store per private space.
     if provider_id in ctx.expired_providers:
@@ -126,27 +147,39 @@ def repo_level(
         raise CredentialExpired(provider_id)
 
     store = GitCredentialStore()
-    # One read for invalid flag + host + token (was two), so a tokenless caller
-    # doesn't pay two S3 round-trips per private space.
+    # One read for invalid flag + host + token + organization (was two), so a
+    # tokenless caller doesn't pay two S3 round-trips per private space.
     try:
-        invalid, saved_host, token = store.get_credential_state(ctx.sub or "", provider_id)
+        invalid, saved_host, token, saved_org = store.get_credential_state(
+            ctx.sub or "", provider_id
+        )
     except StorageError as e:
         raise AuthorizationUnavailable(provider=provider_id) from e
     if invalid:
         ctx.expired_providers.add(provider_id)
         _log_level(provider_id, "expired", "miss")
         raise CredentialExpired(provider_id)
-    # Only use the token if it was saved for this repo's host — never send a
-    # cloud token to a self-hosted host or vice versa.
-    if not token or not saved_token_matches_repo(provider_id, saved_host, git_url or ""):
+    # Only use the token if it was saved for this repo's host: never send a cloud
+    # token to a self-hosted host or vice versa. An Azure DevOps token saved
+    # without an organization can't be used at all.
+    if (
+        not token
+        or not saved_token_matches_host(provider_id, saved_host, git_url or "")
+        or (requires_organization(provider_id) and not saved_org)
+    ):
         # Negatively cache the empty result so a tokenless caller stops re-reading
         # the store per private space. Cleared on token save/delete (invalidate_user).
         cache.put(cache_key, {})
         _log_level(provider_id, "no_token", "skip")
         return ladder.NONE
 
+    # The cache entry is the listing for the caller's token on this host. For
+    # Azure DevOps that is the saved organization's repos, whichever repo asked:
+    # the token only goes to its own organization, and a repo in another
+    # organization is simply absent from the listing. (Caching an empty result
+    # here would hide every repo in the saved organization too.)
     try:
-        listed = list_accessible_repos(provider_id, token, host)
+        listed = list_accessible_repos(provider_id, token, host, organization=saved_org)
     except TokenInvalid as e:
         store.mark_invalid(ctx.sub or "", provider_id)
         ctx.expired_providers.add(provider_id)
@@ -161,15 +194,22 @@ def repo_level(
     except ProviderError as e:
         _log_level(provider_id, "unavailable", "miss")
         raise AuthorizationUnavailable(provider=provider_id) from e
-    cache.put(cache_key, listed)
+    # A listing whose write levels couldn't be read is kept only briefly.
+    partial = isinstance(listed, PartialListing)
+    cache.put(cache_key, listed, max_age_ms=_PARTIAL_LISTING_MAX_AGE_MS if partial else None)
 
     level = _map_level(provider_id, listed.get(key)) if key in listed else ladder.NONE
     _log_level(provider_id, level, "miss")
     return level
 
 
-def can_read(ctx: "AuthContext", record: dict[str, Any]) -> None:
-    """Raise unless the caller may READ this space. No-op when the switch is off."""
+def can_read(ctx: "AuthContext", record: dict[str, Any], *, recheck_denied: bool = False) -> None:
+    """Raise unless the caller may READ this space. No-op when the switch is off.
+
+    ``recheck_denied`` asks the provider again when the cached permissions deny,
+    before denying (see ``repo_level``). The create path sets it; per-space reads
+    and listings don't, so they stay cache-only.
+    """
     if not require_authorization():
         return
     space = record.get("space_id")
@@ -190,7 +230,9 @@ def can_read(ctx: "AuthContext", record: dict[str, Any]) -> None:
     if not provider_id or not key:
         _log_decision("read", "deny", space, "unattributable")
         raise ReadDenied()
-    level = repo_level(ctx, provider_id, host, key, record.get("git_url"))
+    level = repo_level(
+        ctx, provider_id, host, key, record.get("git_url"), recheck_denied=recheck_denied
+    )
     if not ladder.can_read(level):
         _log_decision("read", "deny", space, f"level={level}")
         raise ReadDenied()

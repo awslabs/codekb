@@ -5,19 +5,22 @@ key, git auth-header scheme. Cloud API bases are module constants; identity and
 visibility endpoints are built in ``validate_token`` / ``get_visibility``.
 
 A provider is resolved by id (gitcreds API) or by git host (clone path).
-``get_provider`` / ``get_visibility`` answer public-vs-private: the three cloud
+``get_provider`` / ``get_visibility`` answer public-vs-private: the four cloud
 hosts are always recognized, plus one optional self-hosted host per provider
-read from its config key. ``internal`` counts as ``public`` (same-org audience).
+read from its config key (none for Azure DevOps). ``internal`` counts as
+``public`` (same-org audience).
 """
 
 from __future__ import annotations
 
 import base64
+import re
 from typing import Any, NamedTuple, Optional, Protocol, runtime_checkable
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 import httpx
 
+from ..authz.repo_key import repo_key
 from ..core.config import env_var_for, get_config
 from ..core.logging_utils import ConfigurationError, get_logger
 
@@ -32,11 +35,32 @@ _NO_PROVIDERS = "none"
 
 # Supported cloud provider ids.
 GITHUB, GITLAB, BITBUCKET = "github", "gitlab", "bitbucket"
+AZURE_DEVOPS = "azure_devops"
 
 # Cloud API bases per provider (the self-hosted base comes from config instead).
 GITHUB_API = "https://api.github.com"
 GITLAB_API = "https://gitlab.com"
 BITBUCKET_API = "https://api.bitbucket.org/2.0"
+
+# Azure DevOps Services. Every organization shares one host, so the
+# organization (first path segment) is what scopes a token.
+AZURE_DEVOPS_HOST = "dev.azure.com"
+_ADO_API_VERSION = "7.1"
+# Organization names are letters, digits and hyphens.
+_ADO_ORG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
+# The anonymous identity Azure DevOps reports for a missing or invalid token.
+_ADO_ANONYMOUS_DESCRIPTOR = "System:PublicAccess"
+# Git Repositories security namespace, and the write-level permissions CodeKB
+# maps to levels. Read needs no check: being listed proves it.
+_ADO_GIT_NAMESPACE = "2e9eb7ed-3c0a-47d4-87c1-0ffdd275fd87"
+_ADO_PERMISSIONS = {
+    "contribute": "GenericContribute",
+    "edit_policies": "EditPolicies",
+    "manage_permissions": "ManagePermissions",
+}
+# Evaluations per Has Permissions Batch request (3 per repo). Results are matched
+# by token and bit, so a repo's evaluations may span two requests.
+_ADO_EVALUATIONS_PER_BATCH = 200
 
 # Visibility levels recorded as "public"; everything else is "private".
 _PUBLIC_LEVELS = frozenset({"public", "internal"})
@@ -86,8 +110,11 @@ def _parse_self_hosted(raw: Optional[str], env_var: str) -> Optional[_SelfHosted
 
 
 def _self_hosted_of(provider: "GitProvider") -> Optional[_SelfHosted]:
-    """Parsed self-hosted instance for a provider, or ``None`` when unconfigured."""
-    key = provider._SELF_HOSTED_KEY  # type: ignore[attr-defined]
+    """Parsed self-hosted instance for a provider, or ``None`` when unconfigured
+    or when the provider has no self-hosted option (``_SELF_HOSTED_KEY`` None)."""
+    key = getattr(provider, "_SELF_HOSTED_KEY", None)
+    if not key:
+        return None
     return _parse_self_hosted(get_config(key, ""), env_var_for(key) or key)
 
 
@@ -120,7 +147,9 @@ def _instance_root_for(provider: "GitProvider", host: Optional[str]) -> Optional
     sh = _self_hosted_of(provider)
     if sh and sh.host == h:
         return sh.base_url
-    key = provider._SELF_HOSTED_KEY  # type: ignore[attr-defined]
+    key = getattr(provider, "_SELF_HOSTED_KEY", None)
+    if not key:
+        raise ProviderError(f"{h} is not supported for {provider.id}.")
     raise ProviderError(f"{h} is not configured for {provider.id}; set {env_var_for(key) or key}.")
 
 
@@ -149,14 +178,19 @@ def _http_timeout() -> float:
     return float(get_config("gitcreds.http_timeout", 10.0))
 
 
+def _basic_auth_value(username: str, token: str) -> str:
+    """The value of an HTTP Basic ``Authorization`` header (``Basic <b64>``)."""
+    raw = f"{username}:{token}".encode()
+    return "Basic " + base64.b64encode(raw).decode()
+
+
 def _basic_auth_header(username: str, token: str) -> str:
-    """Build an HTTP Basic ``Authorization`` header value.
+    """Build an HTTP Basic ``Authorization`` header line for git's extraHeader.
 
     Git-over-HTTPS auth for every supported provider is Basic with a
     provider-specific pseudo-user and the token as the password.
     """
-    raw = f"{username}:{token}".encode()
-    return "Authorization: Basic " + base64.b64encode(raw).decode()
+    return "Authorization: " + _basic_auth_value(username, token)
 
 
 def _identity(body: Any, provider: str, *fields: str) -> str:
@@ -554,10 +588,373 @@ class BitbucketProvider:
         return repos
 
 
+def _ado_segments(git_url: str) -> list[str]:
+    """Path segments of an Azure DevOps URL with ``.git`` dropped. Segments stay
+    percent-encoded, as Azure DevOps writes them in ``remoteUrl``."""
+    path = urlparse((git_url or "").strip()).path.strip("/")
+    if path.endswith(".git"):
+        path = path[: -len(".git")].rstrip("/")
+    return [s for s in path.split("/") if s]
+
+
+def _ado_expand_short_path(segments: list[str]) -> list[str]:
+    """``[org, project, "_git", repo]`` for the short ``[org, "_git", repo]`` form,
+    which names a repo in the project of the same name; other paths unchanged."""
+    if len(segments) == 3 and segments[1].lower() == "_git":
+        return [segments[0], segments[2], segments[1], segments[2]]
+    return segments
+
+
+def normalize_azure_devops_url(git_url: str) -> str:
+    """``git_url`` with a short ``/{org}/_git/{repo}`` path rewritten to the full
+    ``/{org}/{repo}/_git/{repo}`` form; anything else is returned unchanged.
+
+    Applied to both the URL a user enters and the ``remoteUrl`` values in the repo
+    listing, so their ``repo_key`` values match whichever form either side uses.
+    The scheme, user info and host are kept as they are.
+    """
+    parts = urlparse((git_url or "").strip())
+    if (parts.hostname or "").lower() != AZURE_DEVOPS_HOST:
+        return git_url
+    segments = _ado_segments(git_url)
+    expanded = _ado_expand_short_path(segments)
+    if expanded is segments:
+        return git_url
+    return parts._replace(path="/" + "/".join(expanded)).geturl()
+
+
+def azure_devops_url_problem(git_url: str) -> Optional[str]:
+    """A message for the user if ``git_url`` is on dev.azure.com but doesn't name
+    a repository, else ``None`` (other hosts included).
+
+    Git URLs on Azure DevOps are ``/{org}/{project}/_git/{repo}`` or the short
+    ``/{org}/_git/{repo}``. Anything else, most often the project page
+    ``/{org}/{project}`` copied from the address bar, fails ``git ls-remote``
+    with an auth prompt that says nothing about the URL, so name the problem.
+    """
+    if (urlparse((git_url or "").strip()).hostname or "").lower() != AZURE_DEVOPS_HOST:
+        return None
+    segments = _ado_expand_short_path(_ado_segments(git_url))
+    if len(segments) == 4 and segments[2].lower() == "_git":
+        return None
+    return (
+        "This Azure DevOps URL doesn't name a repository. Use the HTTPS URL from "
+        "the repository's Clone dialog, in the form "
+        "https://dev.azure.com/{org}/{project}/_git/{repo}."
+    )
+
+
+class PartialListing(dict):
+    """A repo listing whose write-level permissions could not be read, so every
+    listed repo is read-only. The access cache keeps it only briefly, so a
+    passing failure doesn't block refresh and delete for the full cache age."""
+
+
+# Git Repositories permission bits per organization base URL. They are
+# platform constants, so one lookup per process is enough.
+_ado_permission_bits_cache: dict[str, dict[str, int]] = {}
+
+
+class AzureDevOpsProvider:
+    """Azure DevOps Services (dev.azure.com).
+
+    Tokens are organization-scoped personal access tokens, sent as HTTP Basic
+    with an empty username. Each user saves the organization with their token
+    (``requires_organization``); API calls, the saved-token check and the git
+    auth header all stay inside that organization, so a token is never sent to
+    another organization on the shared host. Azure DevOps Server (self-hosted)
+    is not supported. Enabled via ``gitcreds.providers``; off by default.
+
+    Two Azure DevOps behaviours shape this adapter:
+
+    - An unauthenticated API call gets a 302 to Microsoft sign-in unless the
+      request carries ``X-TFS-FedAuthRedirect: Suppress``, which turns it into a
+      401. A private project never answers 404 to an anonymous caller, so
+      ``classify_status`` maps that 401 to "private".
+    - ``connectionData`` can answer an invalid token with HTTP 200 and the
+      anonymous identity instead of 401 (seen on an organization that serves
+      anonymous callers; others answer 401), so ``validate_token`` checks the
+      identity as well as the status.
+
+    Only the repository listing can reject a token. The permission APIs behind
+    write levels may need more than the scopes the UI asks for, so any failure
+    there, a 401 included, leaves listed repos read-only.
+    """
+
+    id = AZURE_DEVOPS
+    _HOST = AZURE_DEVOPS_HOST
+    _SELF_HOSTED_KEY = None  # Azure DevOps Server is not supported.
+    # A token is saved together with the organization it was issued for.
+    requires_organization = True
+
+    @staticmethod
+    def normalize_organization(value: Optional[str]) -> str:
+        """The organization name, trimmed; raises ``ValueError`` if it isn't one.
+
+        Names are letters, digits and hyphens, so a typo can't build a URL that
+        escapes the organization path.
+        """
+        org = (value or "").strip()
+        if not _ADO_ORG_RE.match(org):
+            raise ValueError(
+                "Enter your Azure DevOps organization name, the part after dev.azure.com/ "
+                "(letters, digits and hyphens)."
+            )
+        return org
+
+    def _org_base(self, organization: Optional[str]) -> str:
+        """``https://dev.azure.com/{org}``; raises if the organization isn't valid."""
+        try:
+            org = self.normalize_organization(organization)
+        except ValueError as e:
+            raise ProviderError(str(e)) from e
+        return f"https://{self._HOST}/{quote(org, safe='')}"
+
+    @staticmethod
+    def _headers(token: Optional[str]) -> dict:
+        headers = {"Accept": "application/json", "X-TFS-FedAuthRedirect": "Suppress"}
+        if token:
+            headers["Authorization"] = _basic_auth_value("", token)
+        return headers
+
+    def owns_repo(self, git_url: str, organization: Optional[str]) -> bool:
+        """True if ``git_url`` is a repo in ``organization`` (case-insensitive)."""
+        org = (organization or "").strip()
+        segments = _ado_segments(git_url)
+        return bool(org and segments) and unquote(segments[0]).lower() == org.lower()
+
+    def git_auth_scope(self, git_url: str) -> str:
+        """URL prefix (without scheme) the git auth header is bound to: the
+        repo's organization path, so git never sends the token to another
+        organization on dev.azure.com."""
+        segments = _ado_segments(git_url)
+        return f"{self._HOST}/{segments[0]}" if segments else self._HOST
+
+    def match(self, host: str) -> bool:
+        return host.strip().lower() == self._HOST
+
+    def validate_token(
+        self, token: str, host: Optional[str] = None, organization: Optional[str] = None
+    ) -> dict:
+        _instance_root_for(self, host)  # only dev.azure.com is accepted
+        url = f"{self._org_base(organization)}/_apis/connectionData"
+        try:
+            r = httpx.get(url, headers=self._headers(token), timeout=_http_timeout())
+        except httpx.HTTPError as e:
+            raise ProviderError(f"Could not reach Azure DevOps: {e}") from e
+        if r.status_code in (401, 403):
+            raise TokenInvalid("Invalid or expired token")
+        if r.status_code == 404:
+            # A mistyped organization; the user can fix it, so not a 502.
+            raise TokenInvalid(
+                f"Azure DevOps organization '{(organization or '').strip()}' was not found. "
+                f"Check the name after dev.azure.com/."
+            )
+        if r.status_code >= 400:
+            raise ProviderError(f"Azure DevOps returned {r.status_code}")
+        try:
+            body = r.json()
+        except ValueError as e:
+            raise ProviderError("Azure DevOps returned a non-JSON response") from e
+        user = body.get("authenticatedUser") if isinstance(body, dict) else None
+        if not isinstance(user, dict) or str(user.get("descriptor") or "").startswith(
+            _ADO_ANONYMOUS_DESCRIPTOR
+        ):
+            # A bad token is answered as the anonymous user, not with a 401.
+            raise TokenInvalid("Invalid or expired token, or a token for another organization")
+        return {
+            "username": _identity(user, "Azure DevOps", "providerDisplayName", "customDisplayName")
+        }
+
+    def git_auth_header(self, token: str) -> str:
+        # Azure DevOps takes a PAT as the Basic password with an empty username.
+        return _basic_auth_header("", token)
+
+    def visibility_request(self, segments, is_cloud, base, token):
+        # https://dev.azure.com/{org}/{project}/_git/{repo}, or the short
+        # https://dev.azure.com/{org}/_git/{repo} form.
+        segments = _ado_expand_short_path(segments)
+        if not is_cloud or len(segments) != 4 or segments[2].lower() != "_git":
+            return None
+        try:
+            org = self.normalize_organization(unquote(segments[0]))
+        except ValueError:
+            return None
+        # Visibility is set on the project, not the repository. The caller only
+        # passes a token saved for this organization (saved_token_matches_repo).
+        project = quote(unquote(segments[1]), safe="")
+        url = (
+            f"https://{self._HOST}/{quote(org, safe='')}/_apis/projects/{project}"
+            f"?api-version={_ADO_API_VERSION}"
+        )
+        return url, self._headers(token)
+
+    def reads_public(self, body, is_cloud):
+        return str(body.get("visibility") or "").strip().lower() == "public"
+
+    def classify_status(self, status: int, has_token: bool) -> Optional[str]:
+        """Visibility verdict for a status ``get_visibility`` can't read generically.
+
+        Azure DevOps answers an anonymous request for a private or missing
+        project with 401, never 404, so an anonymous 401 means "not public".
+        With a token, 404 already means not visible and 401 a rejected token.
+        """
+        if status == 401 and not has_token:
+            return "private"
+        return None
+
+    def list_accessible_repos(
+        self, token: str, host: Optional[str] = None, organization: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Every repo in ``organization`` the token can see, mapped to permission
+        flags (``read``, ``contribute``, ``edit_policies``, ``manage_permissions``).
+
+        Being listed proves read access. The other flags come from Has
+        Permissions Batch; if that check fails for any reason, a 401 included,
+        listed repos stay read-only and the result is a ``PartialListing``. Only
+        this listing call can reject the token.
+        """
+        base = self._org_base(organization)
+        headers = self._headers(token)
+        r = _list_get(
+            f"{base}/_apis/git/repositories",
+            headers,
+            {"api-version": _ADO_API_VERSION},
+            "Azure DevOps",
+        )
+        try:
+            body = r.json()
+        except ValueError as e:
+            raise ProviderError("Azure DevOps returned a non-JSON repository list") from e
+        repos: dict[str, Any] = {}
+        security_tokens: dict[str, str] = {}
+        for repo in (body if isinstance(body, dict) else {}).get("value", []) or []:
+            repo = repo or {}
+            key = repo_key(normalize_azure_devops_url(repo.get("remoteUrl") or ""))
+            if not key:
+                continue
+            repos[key] = {"read": True}
+            repo_id = repo.get("id")
+            project_id = (repo.get("project") or {}).get("id")
+            if repo_id and project_id:
+                security_tokens[key] = f"repoV2/{project_id}/{repo_id}"
+        if security_tokens:
+            flags = self._permission_flags(base, headers, security_tokens)
+            if flags is None:
+                return PartialListing(repos)
+            repos.update(flags)
+        return repos
+
+    def _permission_bits(self, base: str, headers: dict) -> Optional[dict[str, int]]:
+        """Bits for the mapped Git Repositories permissions, read from the
+        Security Namespaces API. ``None`` (logged) when they can't be read."""
+        cached = _ado_permission_bits_cache.get(base)
+        if cached is not None:
+            return cached
+        try:
+            r = httpx.get(
+                f"{base}/_apis/securitynamespaces/{_ADO_GIT_NAMESPACE}",
+                headers=headers,
+                params={"api-version": _ADO_API_VERSION},
+                timeout=_http_timeout(),
+            )
+        except httpx.HTTPError as e:
+            logger.warning("Azure DevOps security namespace lookup failed: %s", e)
+            return None
+        if r.status_code >= 400:
+            # A 401 too: the token just listed repos, so it isn't expired.
+            logger.warning("Azure DevOps security namespace lookup returned HTTP %s", r.status_code)
+            return None
+        try:
+            body = r.json()
+        except ValueError:
+            logger.warning("Azure DevOps security namespace lookup returned non-JSON")
+            return None
+        entries = body.get("value", [body]) if isinstance(body, dict) else []
+        actions = {
+            a.get("name"): a.get("bit")
+            for entry in entries or []
+            if isinstance(entry, dict)
+            for a in entry.get("actions") or []
+            if isinstance(a, dict)
+        }
+        bits = {flag: actions.get(name) for flag, name in _ADO_PERMISSIONS.items()}
+        if not all(isinstance(b, int) and b > 0 for b in bits.values()):
+            logger.warning("Azure DevOps security namespace is missing expected permissions")
+            return None
+        _ado_permission_bits_cache[base] = bits  # type: ignore[assignment]
+        return bits  # type: ignore[return-value]
+
+    def _permission_flags(
+        self, base: str, headers: dict, security_tokens: dict[str, str]
+    ) -> Optional[dict[str, dict]]:
+        """``repo_key`` → permission flags via Has Permissions Batch, or ``None``
+        (logged) when the check can't run or a result is missing. Results are
+        matched to requests by the token and bit each one echoes, not by position."""
+        bits = self._permission_bits(base, headers)
+        if bits is None:
+            return None
+        asked = [
+            (
+                key,
+                flag,
+                {
+                    "securityNamespaceId": _ADO_GIT_NAMESPACE,
+                    "token": tok,
+                    "permissions": bits[flag],
+                },
+            )
+            for key, tok in security_tokens.items()
+            for flag in _ADO_PERMISSIONS
+        ]
+        flags: dict[str, dict] = {key: {"read": True} for key in security_tokens}
+        for start in range(0, len(asked), _ADO_EVALUATIONS_PER_BATCH):
+            chunk = asked[start : start + _ADO_EVALUATIONS_PER_BATCH]
+            try:
+                r = httpx.post(
+                    f"{base}/_apis/security/permissionevaluationbatch",
+                    headers={**headers, "Content-Type": "application/json"},
+                    params={"api-version": _ADO_API_VERSION},
+                    json={
+                        "alwaysAllowAdministrators": False,
+                        "evaluations": [e for _, _, e in chunk],
+                    },
+                    timeout=_http_timeout(),
+                )
+            except httpx.HTTPError as e:
+                logger.warning("Azure DevOps permission check failed: %s", e)
+                return None
+            if r.status_code >= 400:
+                # A 401 too: the token just listed repos, so it isn't expired.
+                logger.warning("Azure DevOps permission check returned HTTP %s", r.status_code)
+                return None
+            try:
+                results = (r.json() or {}).get("evaluations") or []
+            except (ValueError, AttributeError):
+                logger.warning("Azure DevOps permission check returned an unreadable body")
+                return None
+            # Each result echoes its token and bit; the docs don't promise order.
+            answered = {
+                (str(res.get("token") or "").lower(), res.get("permissions")): bool(
+                    res.get("value")
+                )
+                for res in results
+                if isinstance(res, dict)
+            }
+            for key, flag, evaluation in chunk:
+                value = answered.get((evaluation["token"].lower(), evaluation["permissions"]))
+                if value is None:
+                    logger.warning("Azure DevOps permission check left a result out")
+                    return None
+                flags[key][flag] = value
+        return flags
+
+
 # All implemented adapters by id; which are *active* is decided by config
 # (``gitcreds.providers``), so a provider can exist in code before it is enabled.
 _ALL_GIT_PROVIDERS: dict[str, GitProvider] = {
-    p.id: p for p in (GitHubProvider(), GitLabProvider(), BitbucketProvider())
+    p.id: p
+    for p in (GitHubProvider(), GitLabProvider(), BitbucketProvider(), AzureDevOpsProvider())
 }
 
 
@@ -657,20 +1054,44 @@ def get_provider(git_url: str) -> Optional[str]:
     return None
 
 
-def saved_token_matches_repo(provider_id: str, saved_host: Optional[str], git_url: str) -> bool:
+def saved_token_matches_repo(
+    provider_id: str,
+    saved_host: Optional[str],
+    git_url: str,
+    saved_organization: Optional[str] = None,
+) -> bool:
     """Whether a saved token should be sent when checking ``git_url``.
 
     The token belongs to the custom host it was saved under, or the provider's
     cloud host if none was saved. Return ``True`` only when the repo is on that
     same host, so a token is never sent to a host it was not issued for. Both
-    sides are reduced to a bare hostname before comparing.
+    sides are reduced to a bare hostname before comparing. For a provider that
+    saves an organization with the token (Azure DevOps), the repo must also be
+    in that organization.
     """
+    if not saved_token_matches_host(provider_id, saved_host, git_url):
+        return False
+    # Providers that share one host across tenants (Azure DevOps organizations)
+    # also check the repo belongs to the tenant the token was issued for.
+    owns_repo = getattr(_ALL_GIT_PROVIDERS[provider_id], "owns_repo", None)
+    return owns_repo(git_url, saved_organization) if owns_repo is not None else True
+
+
+def saved_token_matches_host(provider_id: str, saved_host: Optional[str], git_url: str) -> bool:
+    """The host half of ``saved_token_matches_repo``: whether ``git_url`` is on the
+    host the token was saved for (its custom host, or the provider's cloud host)."""
     provider = _ALL_GIT_PROVIDERS.get(provider_id)
     if provider is None:
         return False
     repo_host = _bare_host(urlparse((git_url or "").strip()).hostname)
     token_host = _bare_host(saved_host) or provider._HOST  # type: ignore[attr-defined]
-    return bool(repo_host) and repo_host == token_host
+    return bool(repo_host and repo_host == token_host)
+
+
+def requires_organization(provider_id: str) -> bool:
+    """True for a provider whose tokens are saved with an organization (Azure DevOps)."""
+    provider = _ALL_GIT_PROVIDERS.get((provider_id or "").strip().lower())
+    return bool(getattr(provider, "requires_organization", False))
 
 
 def get_visibility(git_url: str, token: Optional[str] = None) -> str:
@@ -732,6 +1153,14 @@ def get_visibility(git_url: str, token: Optional[str] = None) -> str:
             raise ProviderError(f"{pid} returned an unreadable visibility response")
         return "public" if provider.reads_public(body, is_cloud) else "private"
 
+    # A provider whose non-200 answers differ from the 404 convention below
+    # (Azure DevOps: anonymous 401 for a private project) classifies them itself.
+    classify = getattr(provider, "classify_status", None)
+    if classify is not None:
+        verdict = classify(status, bool(token))
+        if verdict is not None:
+            return verdict
+
     # A private repo answers 404 on every provider when the caller can't see it,
     # so 404 is a definite "not publicly visible".
     if status == 404:
@@ -755,12 +1184,19 @@ def get_visibility(git_url: str, token: Optional[str] = None) -> str:
 
 
 def list_accessible_repos(
-    provider_id: str, token: str, host: Optional[str] = None
+    provider_id: str,
+    token: str,
+    host: Optional[str] = None,
+    organization: Optional[str] = None,
 ) -> dict[str, Any]:
     """``repo_key`` → native permission for every repo the token can reach.
 
     Thin dispatcher to the provider adapter. ``repo_key`` is ``host/full_name``
     lowercased (matches authz.repo_key). 401 → TokenInvalid; transient failure →
     ProviderError; can't-list host (Bitbucket Server/DC) → ProviderListingUnsupported.
+    ``organization`` is the one saved with the token, for providers that need it.
     """
-    return provider_by_id(provider_id).list_accessible_repos(token, host)
+    provider = provider_by_id(provider_id)
+    if getattr(provider, "requires_organization", False):
+        return provider.list_accessible_repos(token, host, organization=organization)
+    return provider.list_accessible_repos(token, host)
