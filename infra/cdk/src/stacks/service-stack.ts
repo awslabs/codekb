@@ -342,6 +342,14 @@ export class ServiceStack extends cdk.Stack {
     // Container — runs FastAPI via uvicorn, serving both the API and the SPA
     taskDef.addContainer("api", {
       containerName: "codekb-api",
+      // Run a small init process as PID 1 in front of uvicorn. git and its helper
+      // processes (ssh, git-remote-https) are started by the analysis jobs, and a
+      // grandchild orphaned by an exited parent is reparented to PID 1, which
+      // must reap it; uvicorn does not, so each one stays a zombie until the task
+      // is replaced.
+      linuxParameters: new ecs.LinuxParameters(this, "ApiLinuxParameters", {
+        initProcessEnabled: true,
+      }),
       image: ecs.ContainerImage.fromAsset(repoRoot, {
         file: "Dockerfile",
         // Context filtering is in the repo-root .dockerignore (shared with
