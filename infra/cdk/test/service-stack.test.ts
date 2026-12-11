@@ -2,7 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as cdk from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
-import { ServiceStack, ServiceStackProps } from "../src/stacks/service-stack";
+import {
+  ServiceStack,
+  ServiceStackProps,
+  WRITABLE_PATHS,
+} from "../src/stacks/service-stack";
+import { parseBooleanFlag } from "../src/config/env";
 
 // Synthesise ServiceStack with the required props. Image asset staging only
 // copies the repository root; it does not call Docker or AWS.
@@ -86,4 +91,75 @@ test("ServiceStack turns the guardrail off in the container when disabled", () =
   assert.ok(
     !JSON.stringify(enabled).includes("CODEKB_BEDROCK_GUARDRAIL_ENABLED"),
   );
+});
+
+function apiContainer(template: Template): Record<string, unknown> {
+  const taskDefs = Object.values(
+    template.findResources("AWS::ECS::TaskDefinition"),
+  );
+  assert.equal(taskDefs.length, 1);
+  const containers = (
+    taskDefs[0] as { Properties: { ContainerDefinitions: unknown[] } }
+  ).Properties.ContainerDefinitions as Record<string, unknown>[];
+  const api = containers.find((c) => c.Name === "codekb-api");
+  assert.ok(api, "api container not found");
+  return api;
+}
+
+test("ServiceStack leaves the root filesystem writable by default", () => {
+  for (const template of [synth(), synth({ readonlyRootFilesystem: false })]) {
+    const api = apiContainer(template);
+    assert.equal(api.ReadonlyRootFilesystem, undefined);
+    assert.equal(api.MountPoints, undefined);
+    const taskDef = Object.values(
+      template.findResources("AWS::ECS::TaskDefinition"),
+    )[0] as { Properties: { Volumes?: unknown } };
+    assert.equal(taskDef.Properties.Volumes, undefined);
+  }
+});
+
+test("ServiceStack makes the root read-only and mounts each writable path", () => {
+  const template = synth({ readonlyRootFilesystem: true });
+  const api = apiContainer(template);
+  assert.equal(api.ReadonlyRootFilesystem, true);
+
+  const paths = Object.entries(WRITABLE_PATHS);
+  assert.deepEqual(
+    paths.map(([, p]) => p),
+    ["/tmp", "/home/codekb"],
+  );
+  const mounts = api.MountPoints as {
+    ContainerPath: string;
+    SourceVolume: string;
+    ReadOnly: boolean;
+  }[];
+  assert.equal(mounts.length, paths.length);
+  for (const [name, containerPath] of paths) {
+    assert.ok(
+      mounts.some(
+        (m) =>
+          m.ContainerPath === containerPath &&
+          m.SourceVolume === name &&
+          m.ReadOnly === false,
+      ),
+      `no writable mount for ${containerPath}`,
+    );
+    // A volume with no host path is a non-persistent task volume.
+    template.hasResourceProperties("AWS::ECS::TaskDefinition", {
+      Volumes: Match.arrayWith([{ Name: name }]),
+    });
+  }
+});
+
+test("parseBooleanFlag accepts true/false and rejects anything else", () => {
+  assert.equal(parseBooleanFlag("X", undefined, false), false);
+  assert.equal(parseBooleanFlag("X", "", true), true);
+  assert.equal(parseBooleanFlag("X", "true", false), true);
+  assert.equal(parseBooleanFlag("X", "false", true), false);
+  for (const bad of ["True", "1", "yes", "TRUE", " true"]) {
+    assert.throws(
+      () => parseBooleanFlag("CODEKB_READONLY_ROOT_FS", bad, false),
+      /CODEKB_READONLY_ROOT_FS must be "true" or "false"/,
+    );
+  }
 });

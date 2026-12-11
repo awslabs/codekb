@@ -32,6 +32,23 @@ no version number to edit by hand. The `version` fields in `backend/pyproject.to
 and `frontend/package.json` are not release versions and are left untouched — the
 git tag is the source of truth.
 
+## Refreshing the pinned digests
+
+The `FROM` lines in the `Dockerfile` pin each base image as `image:tag@sha256:...`,
+using the multi-arch index digest so `linux/amd64` and `linux/arm64` both resolve.
+Refresh them before a release to pick up base image security updates. Run this for
+`docker/library/node` with tag `22` and for `amazonlinux/amazonlinux` with tag `2023`:
+
+```bash
+TOKEN=$(curl -s https://public.ecr.aws/token/ | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+curl -sI -H "Authorization: Bearer $TOKEN" \
+  -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+  https://public.ecr.aws/v2/docker/library/node/manifests/22 | grep -i docker-content-digest
+```
+
+Put the printed digest after the tag on the matching `FROM` lines (the two Amazon
+Linux stages share one), then build the image once before merging.
+
 ## Keeping the changelog current
 
 Add a bullet under `## [Unreleased]` in the same PR as the change, grouped under
