@@ -903,31 +903,11 @@ export default function CreateSpace() {
           <Container
             header={
               <Header variant="h2" description={t("createSpace.optionsDescription")}>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-                  <span>{t("createSpace.optionsHeader")}</span>
-                  <Badge color="blue">{t("createSpace.experimental")}</Badge>
-                </span>
+                {t("createSpace.optionsHeader")}
               </Header>
             }
           >
             <SpaceBetween size="m">
-              <FormField
-                description={
-                  <>
-                    {t("createSpace.relevancePrefix")}{" "}
-                    <Link onFollow={(e) => { e.preventDefault(); navigate("/docs#business-relevance"); }}>
-                      {t("createSpace.documentationLink")}
-                    </Link>{t("createSpace.relevanceSuffix")}
-                  </>
-                }
-              >
-                <Toggle
-                  checked={omitLowBusinessRelevance}
-                  onChange={({ detail }) => setOmitLowBusinessRelevance(detail.checked)}
-                >
-                  {t("createSpace.omitToggle")}
-                </Toggle>
-              </FormField>
               <FormField
                 label={t("spaceForm.outputLanguageLabel")}
                 description={t("spaceForm.outputLanguageDescription")}
@@ -943,6 +923,29 @@ export default function CreateSpace() {
                   options={outputLanguageOptions}
                   ariaLabel={t("spaceForm.outputLanguageLabel")}
                 />
+              </FormField>
+              <FormField
+                label={
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                    <span>{t("createSpace.relevanceLabel")}</span>
+                    <Badge color="blue">{t("createSpace.experimental")}</Badge>
+                  </span>
+                }
+                description={
+                  <>
+                    {t("createSpace.relevancePrefix")}{" "}
+                    <Link onFollow={(e) => { e.preventDefault(); navigate("/docs#business-relevance"); }}>
+                      {t("createSpace.documentationLink")}
+                    </Link>{t("createSpace.relevanceSuffix")}
+                  </>
+                }
+              >
+                <Toggle
+                  checked={omitLowBusinessRelevance}
+                  onChange={({ detail }) => setOmitLowBusinessRelevance(detail.checked)}
+                >
+                  {t("createSpace.omitToggle")}
+                </Toggle>
               </FormField>
             </SpaceBetween>
           </Container>
