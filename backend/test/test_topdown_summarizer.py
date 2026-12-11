@@ -5,13 +5,15 @@ import pytest
 from src.vector.topdown_summarizer import (
     TopDownSummarizer,
     _OUTCOME_OK,
+    _OUTCOME_REFUSED,
     _OUTCOME_TRUNCATED,
+    _OUTCOME_UNPARSEABLE,
 )
 from src.vector.summarization_packer import PackedCall
 from test.bedrock_fakes import (
     CapturingBedrockClient,
     FakeBedrockClient,
-    anthropic_body,
+    converse_response,
 )
 
 
@@ -78,9 +80,9 @@ class TestTopDownSummarizerTokenCapture:
     def test_call_bedrock_accumulates_token_usage(self):
         s = self._summarizer()
         s._bedrock_client = FakeBedrockClient(
-            anthropic_body(
+            converse_response(
                 "a description",
-                usage={"input_tokens": 1000, "output_tokens": 200},
+                usage={"inputTokens": 1000, "outputTokens": 200},
             )
         )
 
@@ -94,7 +96,7 @@ class TestTopDownSummarizerTokenCapture:
     def test_token_usage_accumulates_across_calls(self):
         s = self._summarizer()
         s._bedrock_client = FakeBedrockClient(
-            anthropic_body("x", usage={"input_tokens": 10, "output_tokens": 5})
+            converse_response("x", usage={"inputTokens": 10, "outputTokens": 5})
         )
 
         s._call_bedrock("p", "i")
@@ -104,7 +106,7 @@ class TestTopDownSummarizerTokenCapture:
 
     def test_missing_usage_does_not_break_call(self):
         s = self._summarizer()
-        s._bedrock_client = FakeBedrockClient(anthropic_body("ok"))
+        s._bedrock_client = FakeBedrockClient(converse_response("ok"))
 
         out, _ = s._call_bedrock("p", "i")
 
@@ -113,12 +115,12 @@ class TestTopDownSummarizerTokenCapture:
 
 
 class TestTopDownSummarizerResponseParsing:
-    """_call_bedrock selects the answer by content-block *type*.
+    """_call_bedrock selects the answer as the first block with a ``text`` key.
 
-    The type filter is not incidental — with extended reasoning enabled the model
-    emits a ``thinking`` block before its answer, so selecting "the first block"
-    or "block[0]['text']" would return reasoning text (or KeyError). These tests
-    pin that behaviour so the filter cannot be simplified away.
+    The key filter is not incidental — a reasoning model may emit a
+    ``reasoningContent`` block before its answer, so selecting "the first block"
+    or "block[0]['text']" would return nothing (or KeyError). These tests pin
+    that behaviour so the filter cannot be simplified away.
     """
 
     def _summarizer(self):
@@ -128,18 +130,18 @@ class TestTopDownSummarizerResponseParsing:
             codekb_service=FakeRelevanceService({}),
         )
 
-    def test_skips_thinking_block_and_returns_text(self):
+    def test_skips_reasoning_block_and_returns_text(self):
         s = self._summarizer()
         s._bedrock_client = FakeBedrockClient(
-            anthropic_body("the answer", thinking="internal reasoning")
+            converse_response("the answer", reasoning="internal reasoning")
         )
 
         assert s._call_bedrock("p", "i")[0] == "the answer"
 
-    def test_thinking_text_is_never_returned(self):
+    def test_reasoning_text_is_never_returned(self):
         s = self._summarizer()
         s._bedrock_client = FakeBedrockClient(
-            anthropic_body("the answer", thinking="internal reasoning")
+            converse_response("the answer", reasoning="internal reasoning")
         )
 
         assert "internal reasoning" not in s._call_bedrock("p", "i")[0]
@@ -148,17 +150,33 @@ class TestTopDownSummarizerResponseParsing:
         s = self._summarizer()
         # Reasoning emitted but the answer never arrived (truncation, stop
         # sequence). Must fail loudly rather than return the thinking text.
-        s._bedrock_client = FakeBedrockClient(anthropic_body(thinking="only reasoning"))
+        s._bedrock_client = FakeBedrockClient(converse_response(reasoning="only reasoning"))
 
         with pytest.raises(RuntimeError):
             s._call_bedrock("p", "i")
 
     def test_empty_content_list_is_rejected(self):
         s = self._summarizer()
-        s._bedrock_client = FakeBedrockClient(anthropic_body())
+        s._bedrock_client = FakeBedrockClient(converse_response())
 
         with pytest.raises(RuntimeError):
             s._call_bedrock("p", "i")
+
+    @pytest.mark.parametrize(
+        "stop_reason, outcome",
+        [
+            ("content_filtered", _OUTCOME_REFUSED),
+            ("guardrail_intervened", _OUTCOME_TRUNCATED),
+            ("end_turn", _OUTCOME_UNPARSEABLE),
+        ],
+    )
+    def test_stop_reason_sets_outcome_when_text_is_not_json(self, stop_reason, outcome):
+        s = self._summarizer()
+        s._bedrock_client = FakeBedrockClient(
+            converse_response("not json", stop_reason=stop_reason)
+        )
+
+        assert s._generate_descriptions("{}") == ({}, outcome)
 
 
 class TestFlooredCallIsRecorded:
@@ -216,7 +234,7 @@ class TestTopDownSummarizerInputCap:
     def test_call_bedrock_applies_cap(self):
         s = self._summarizer()
         s._packer_word_budget = 5
-        client = CapturingBedrockClient(anthropic_body("ok"))
+        client = CapturingBedrockClient(converse_response("ok"))
         s._bedrock_client = client
 
         s._call_bedrock("prompt", "q " * 500)
@@ -268,7 +286,7 @@ class TestTopDownSummarizerGuardrails:
         s._circuit_breaker = CircuitBreaker(1)
 
         class _Boom:
-            def invoke_model(self, **kwargs):
+            def converse(self, **kwargs):
                 raise RuntimeError("bedrock unavailable")
 
         s._bedrock_client = _Boom()
@@ -283,7 +301,7 @@ class TestTopDownSummarizerGuardrails:
 
         s = self._summarizer()
         s._circuit_breaker = CircuitBreaker(1)
-        s._bedrock_client = FakeBedrockClient(anthropic_body("ok"))
+        s._bedrock_client = FakeBedrockClient(converse_response("ok"))
 
         assert s._call_bedrock("p", "i")[0] == "ok"
         assert not s._circuit_breaker.is_open
@@ -406,7 +424,7 @@ class TestStoppedEarlySurfacing:
 
 
 class TestTopDownSummarizerLlmSettings:
-    """The request body follows the resolved summarization settings."""
+    """The request follows the resolved summarization settings."""
 
     def _summarizer(self, **settings):
         from src.core.circuit_breaker import CircuitBreaker
@@ -422,26 +440,28 @@ class TestTopDownSummarizerLlmSettings:
         s._circuit_breaker = CircuitBreaker(1)
         return s
 
-    def test_default_body_has_no_thinking_fields(self):
+    def test_default_request_has_no_thinking_fields(self):
         s = TopDownSummarizer("/tmp/project", "space", codekb_service=FakeRelevanceService({}))
-        client = CapturingBedrockClient(anthropic_body("ok"))
+        client = CapturingBedrockClient(converse_response("ok"))
         s._bedrock_client = client
 
         s._call_bedrock("p", "i")
 
-        assert set(client.sent_body()) == {"anthropic_version", "max_tokens", "messages"}
+        assert set(client.sent_request()) == {"modelId", "messages", "inferenceConfig"}
 
     def test_thinking_and_effort_are_sent(self):
         s = self._summarizer(thinking="between_tools", effort="medium")
-        client = CapturingBedrockClient(anthropic_body("ok"))
+        client = CapturingBedrockClient(converse_response("ok"))
         s._bedrock_client = client
 
         s._call_bedrock("p", "i")
 
-        body = client.sent_body()
-        assert body["thinking"] == {"type": "between_tools"}
-        assert body["output_config"] == {"effort": "medium"}
-        assert body["max_tokens"] == 8000
+        request = client.sent_request()
+        assert request["additionalModelRequestFields"] == {
+            "thinking": {"type": "between_tools"},
+            "output_config": {"effort": "medium"},
+        }
+        assert request["inferenceConfig"] == {"maxTokens": 8000}
 
     def test_rejected_settings_stop_the_run_without_tripping_the_breaker(self):
         from test.bedrock_fakes import RejectingBedrockClient
@@ -471,34 +491,34 @@ class TestTopDownSummarizerLlmSettings:
 
     def test_max_tokens_stop_without_text_names_the_setting(self):
         s = self._summarizer(thinking="adaptive")
-        body = anthropic_body(thinking="")
-        body["stop_reason"] = "max_tokens"
-        s._bedrock_client = FakeBedrockClient(body)
+        s._bedrock_client = FakeBedrockClient(
+            converse_response(reasoning="", stop_reason="max_tokens")
+        )
 
         with pytest.raises(RuntimeError, match="CODEKB_SUMMARIZATION_MAX_TOKENS"):
             s._call_bedrock("p", "i")
 
-    def test_thinking_tokens_are_recorded(self):
-        s = self._summarizer(thinking="adaptive")
-        s._bedrock_client = FakeBedrockClient(
-            anthropic_body(
-                "ok",
-                usage={
-                    "input_tokens": 100,
-                    "output_tokens": 500,
-                    "output_tokens_details": {"thinking_tokens": 300},
-                },
+    def test_other_model_family_answer_is_read_after_reasoning(self):
+        from src.core.llm_settings import LlmSettings, Workload
+
+        s = self._summarizer()
+        s._llm = LlmSettings(
+            Workload.SUMMARIZATION, model_id="openai.gpt-oss-120b-1:0", max_tokens=4000
+        )
+        client = CapturingBedrockClient(
+            converse_response(
+                "the answer",
+                reasoning="internal reasoning",
+                usage={"inputTokens": 100, "outputTokens": 50},
             )
         )
+        s._bedrock_client = client
 
-        s._call_bedrock("p", "i")
-
-        assert s.token_usage.totals() == {
-            "input": 100,
-            "output": 500,
-            "total": 600,
-            "thinking": 300,
-        }
+        assert s._call_bedrock("p", "i")[0] == "the answer"
+        request = client.sent_request()
+        assert request["modelId"] == "openai.gpt-oss-120b-1:0"
+        assert "additionalModelRequestFields" not in request
+        assert s.token_usage.totals() == {"input": 100, "output": 50, "total": 150}
 
     def test_stopped_early_reports_invalid_settings(self):
         import asyncio
@@ -535,20 +555,18 @@ class _ReconcileGraphService(FakeRelevanceService):
 
 
 class _SequencedBedrockClient:
-    """Returns a queued payload per invoke_model call; repeats the last once drained."""
+    """Returns a queued response per converse call; repeats the last once drained."""
 
-    def __init__(self, payloads):
-        import json
-
-        self._payloads = [json.dumps(p).encode("utf-8") for p in payloads]
+    def __init__(self, responses):
+        self._responses = responses
         self.calls = 0
 
-    def invoke_model(self, **kwargs):
-        from test.bedrock_fakes import FakeBody
+    def converse(self, **kwargs):
+        import copy
 
-        idx = min(self.calls, len(self._payloads) - 1)
+        idx = min(self.calls, len(self._responses) - 1)
         self.calls += 1
-        return {"body": FakeBody(self._payloads[idx])}
+        return copy.deepcopy(self._responses[idx])
 
 
 class TestProcessBatchReconciliation:
@@ -566,8 +584,8 @@ class TestProcessBatchReconciliation:
         # Round 1 returns a and b but omits c; round 2 returns c.
         s._bedrock_client = _SequencedBedrockClient(
             [
-                anthropic_body(json.dumps({"space::a": "A", "space::b": "B"})),
-                anthropic_body(json.dumps({"space::c": "C"})),
+                converse_response(json.dumps({"space::a": "A", "space::b": "B"})),
+                converse_response(json.dumps({"space::c": "C"})),
             ]
         )
 
@@ -583,7 +601,7 @@ class TestProcessBatchReconciliation:
         svc = _ReconcileGraphService()
         s = self._summarizer(svc)
         s._bedrock_client = _SequencedBedrockClient(
-            [anthropic_body(json.dumps({"space::a": "A", "space::b": "B"}))]
+            [converse_response(json.dumps({"space::a": "A", "space::b": "B"}))]
         )
 
         fresh, _ = s._process_batch(["space::a", "space::b"], depth=0)
@@ -600,7 +618,7 @@ class TestProcessBatchReconciliation:
         s._batch_reconcile_max_rounds = 2
         # The model never returns b, no matter how many times it is re-requested.
         s._bedrock_client = _SequencedBedrockClient(
-            [anthropic_body(json.dumps({"space::a": "A"}))]
+            [converse_response(json.dumps({"space::a": "A"}))]
         )
 
         fresh, _ = s._process_batch(["space::a", "space::b"], depth=0)
@@ -627,8 +645,8 @@ class TestProcessIndividualReconciliation:
         # First (full-graph) call returns nothing; the reconcile re-request returns it.
         s._bedrock_client = _SequencedBedrockClient(
             [
-                anthropic_body(json.dumps({})),
-                anthropic_body(json.dumps({"space::a": "A"})),
+                converse_response(json.dumps({})),
+                converse_response(json.dumps({"space::a": "A"})),
             ]
         )
 
@@ -644,7 +662,7 @@ class TestProcessIndividualReconciliation:
         svc = _ReconcileGraphService()
         s = self._summarizer(svc)
         s._bedrock_client = _SequencedBedrockClient(
-            [anthropic_body(json.dumps({"space::a": "A"}))]
+            [converse_response(json.dumps({"space::a": "A"}))]
         )
 
         fresh = s._process_component_individual("space::a")
@@ -659,7 +677,7 @@ class TestProcessIndividualReconciliation:
         svc = _ReconcileGraphService()
         s = self._summarizer(svc)
         s._batch_reconcile_max_rounds = 1  # disables re-requesting
-        s._bedrock_client = _SequencedBedrockClient([anthropic_body(json.dumps({}))])
+        s._bedrock_client = _SequencedBedrockClient([converse_response(json.dumps({}))])
 
         fresh = s._process_component_individual("space::a")
 
@@ -707,7 +725,7 @@ class TestIndividualExcludesNonCallableNodes:
         # First call describes only the function; the variable/constant/class
         # callees are never expected.
         s._bedrock_client = _SequencedBedrockClient(
-            [anthropic_body(json.dumps({"space::a": "A"}))]
+            [converse_response(json.dumps({"space::a": "A"}))]
         )
 
         fresh = s._process_component_individual("space::a")

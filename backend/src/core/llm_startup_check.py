@@ -21,12 +21,12 @@ import json
 import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .bedrock_guardrail import GuardrailTarget, get_guardrail_kwargs
 from .config import get_config, require_config
 from .llm_settings import (
     LlmSettings,
     Workload,
     anthropic_request_fields,
+    converse_kwargs,
     legacy_setting_warnings,
     resolve,
     settings_error_from_bedrock,
@@ -84,14 +84,6 @@ def _workload_enabled(workload: Workload) -> bool:
     return True
 
 
-def _probe_request(settings: LlmSettings) -> Dict[str, Any]:
-    return {
-        "anthropic_version": "bedrock-2023-05-31",
-        **anthropic_request_fields(settings),
-        "messages": [{"role": "user", "content": _PROBE_PROMPT}],
-    }
-
-
 def _default_client() -> Any:
     import boto3
     from botocore.config import Config
@@ -140,16 +132,11 @@ def probe_llm_settings(
             _record(members, STATUS_NOT_VERIFIED)
         return
 
-    guardrail_kwargs = get_guardrail_kwargs(GuardrailTarget.BOTO3_INVOKE_MODEL)
     for (model_id, _), members in groups.items():
         first = members[0]
         names = ", ".join(s.workload.value for s in members)
         try:
-            client.invoke_model(
-                modelId=model_id,
-                body=json.dumps(_probe_request(first)),
-                **guardrail_kwargs,
-            )
+            client.converse(**converse_kwargs(first, _PROBE_PROMPT))
         except Exception as e:
             settings_error = settings_error_from_bedrock(e, first)
             if settings_error is not None:

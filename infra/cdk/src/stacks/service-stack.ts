@@ -533,11 +533,13 @@ export class ServiceStack extends cdk.Stack {
         );
       }
 
-      // Fail closed: deny generation that doesn't carry the guardrail (Titan
-      // embeddings are exempt — they embed already-redacted text). Trailing "*"
-      // allows the optional ":version". With no ARN, a sentinel is used so the
-      // condition matches every real identifier and denies all generation,
-      // rather than `${""}*` = "*", which would match everything and fail open.
+      // Fail closed: deny generation on every model except the embedding model
+      // unless it carries the guardrail, so a model family added to the Allow is
+      // guarded too (Titan embeddings are exempt — they embed already-redacted
+      // text). Trailing "*" allows the optional ":version". With no ARN, a
+      // sentinel is used so the condition matches every real identifier and
+      // denies all generation, rather than `${""}*` = "*", which would match
+      // everything and fail open.
       const denyGuardrailIdentifier = hasGuardrailArn
         ? `${guardrailArn}*`
         : "codekb-guardrail-arn-not-configured";
@@ -549,13 +551,8 @@ export class ServiceStack extends cdk.Stack {
             "bedrock:InvokeModel",
             "bedrock:InvokeModelWithResponseStream",
           ],
-          resources: [
-            "arn:aws:bedrock:*::foundation-model/anthropic.claude-*",
-            "arn:aws:bedrock:*::foundation-model/qwen.*",
-            `arn:aws:bedrock:*:${this.account}:inference-profile/*`,
-            "arn:aws:bedrock:*:*:inference-profile/apac.*",
-            "arn:aws:bedrock:*:*:inference-profile/eu.*",
-            "arn:aws:bedrock:*:*:inference-profile/us.*",
+          notResources: [
+            "arn:aws:bedrock:*::foundation-model/amazon.titan-embed-text-v2:0",
           ],
           conditions: {
             StringNotLike: {

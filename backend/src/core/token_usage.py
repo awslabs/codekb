@@ -9,9 +9,7 @@ This module provides:
 - :class:`TokenUsage` — a serializable, mergeable per-model token accumulator.
 - Extractors that pull authoritative token counts out of the LLM-inference
   shapes the codebase produces:
-    * raw Anthropic ``invoke_model`` responses (top-down summarizer),
-    * OpenAI-compatible ``invoke_model`` responses — Qwen and similar models
-      (top-down summarizer),
+    * Bedrock Converse responses (top-down summarizer, business context),
     * Strands ``AgentResult.metrics.accumulated_usage`` (Hopper chat, Space
       Overview generation).
 - :func:`pricing_url` — the configured AWS Bedrock pricing link to surface in
@@ -189,41 +187,23 @@ class TokenUsage:
 # operation, so malformed/absent usage data yields zero rather than raising.
 
 
-def from_anthropic_invoke(response_body: Dict[str, Any], model_id: str) -> TokenUsage:
-    """Extract usage from a raw Anthropic ``invoke_model`` response body.
+def from_converse(response: Dict[str, Any], model_id: str) -> TokenUsage:
+    """Extract usage from a boto3 ``converse`` response.
 
-    Anthropic Claude on Bedrock returns ``{"usage": {"input_tokens": N,
-    "output_tokens": N}}`` in the parsed response body. Models that think also
-    report ``usage.output_tokens_details.thinking_tokens``, the share of
-    ``output_tokens`` spent thinking.
+    ``usage`` has the same shape for every provider. Models that cache prompts
+    automatically report most of the prompt under ``cacheReadInputTokens`` /
+    ``cacheWriteInputTokens``, so ``inputTokens`` alone would undercount.
+    Reasoning tokens are already inside ``outputTokens`` and are not reported
+    separately.
     """
     usage = TokenUsage()
-    u = (response_body or {}).get("usage", {}) or {}
-    details = u.get("output_tokens_details", {}) or {}
+    u = (response or {}).get("usage", {}) or {}
     usage.add(
         model_id,
-        input=u.get("input_tokens", 0),
-        output=u.get("output_tokens", 0),
-        thinking=details.get("thinking_tokens", 0) if isinstance(details, dict) else 0,
-    )
-    return usage
-
-
-def from_openai_invoke(response_body: Dict[str, Any], model_id: str) -> TokenUsage:
-    """Extract usage from an OpenAI-compatible ``invoke_model`` response body.
-
-    Qwen (and other OpenAI-compatible models) on Bedrock return::
-
-        {"usage": {"prompt_tokens": N, "completion_tokens": N, "total_tokens": N}}
-
-    This extractor reads those keys and falls back to zero when absent.
-    """
-    usage = TokenUsage()
-    u = (response_body or {}).get("usage", {}) or {}
-    usage.add(
-        model_id,
-        input=u.get("prompt_tokens", 0),
-        output=u.get("completion_tokens", 0),
+        input=(u.get("inputTokens", 0) or 0)
+        + (u.get("cacheReadInputTokens", 0) or 0)
+        + (u.get("cacheWriteInputTokens", 0) or 0),
+        output=u.get("outputTokens", 0),
     )
     return usage
 

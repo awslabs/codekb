@@ -17,21 +17,19 @@ from typing import Any, Dict, Iterable, List
 from ..core.config import require_config
 from ..core.llm_settings import (
     Workload,
-    anthropic_request_fields,
-    max_tokens_error,
+    converse_kwargs,
+    converse_text,
     settings_error_from_bedrock,
 )
 from ..core.llm_settings import resolve as resolve_llm_settings
 from ..core.models import Component, ComponentType
 from ..core.token_usage import (
     TokenUsage,
-    from_anthropic_invoke,
-    from_openai_invoke,
+    from_converse,
     workload_record,
 )
 from ..core.logging_utils import ConfigurationError, format_payload, get_logger
 from ..core.prompt_spotlighting import build_prompt
-from ..core.bedrock_guardrail import GuardrailTarget, get_guardrail_kwargs
 
 logger = get_logger(__name__)
 
@@ -326,60 +324,35 @@ Rules:
 
     def _call_bedrock(self, prompt: str, input_text: str) -> str:
         model_id = self._llm.model_id
-        request_fields = anthropic_request_fields(self._llm)
-        body = json.dumps(
-            {
-                "anthropic_version": "bedrock-2023-05-31",
-                **request_fields,
-                "messages": [{"role": "user", "content": build_prompt(prompt, input_text)}],
-            }
-        )
+        request = converse_kwargs(self._llm, build_prompt(prompt, input_text))
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 "business_context bedrock request:\n%s",
                 format_payload(
                     {
-                        "modelId": model_id,
+                        **{key: value for key, value in request.items() if key != "messages"},
                         "region": self._bedrock_region,
                         "input_chars": len(input_text),
-                        **request_fields,
                     }
                 ),
             )
 
         start = time.perf_counter()
         try:
-            response = self._get_bedrock_client().invoke_model(
-                modelId=model_id,
-                body=body,
-                **get_guardrail_kwargs(GuardrailTarget.BOTO3_INVOKE_MODEL),
-            )
+            response = self._get_bedrock_client().converse(**request)
         except Exception as e:
             settings_error = settings_error_from_bedrock(e, self._llm)
             if settings_error is not None:
                 raise settings_error from e
             raise
-        response_body = json.loads(response["body"].read())
         elapsed_ms = (time.perf_counter() - start) * 1000
         logger.debug(f"business_context bedrock call completed in {elapsed_ms:.0f}ms")
         try:  # accounting must never break extraction
-            extract_usage = from_openai_invoke if "qwen" in model_id.lower() else from_anthropic_invoke
-            self.token_usage.merge(extract_usage(response_body, model_id))
+            self.token_usage.merge(from_converse(response, model_id))
         except Exception:  # pragma: no cover - defensive
             logger.debug("business_context token usage capture failed", exc_info=True)
 
-        if "qwen" in model_id.lower():
-            return response_body["choices"][0]["message"]["content"]
-        text = None
-        for block in response_body["content"]:
-            if block.get("type") == "text":
-                text = block["text"]
-                break
-        if text is None:
-            if response_body.get("stop_reason") == "max_tokens":
-                raise max_tokens_error(self._llm)
-            raise ValueError("No text content block in Bedrock response")
-        return text
+        return converse_text(response, self._llm)
 
     @staticmethod
     def _parse_response(response: str) -> dict[str, Any]:

@@ -18,6 +18,18 @@ infrastructure together.
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
 
+### Changed
+
+- Summarization, business-context extraction and the LLM startup check call
+  Bedrock through the Converse API, so switching `CODEKB_SUMMARIZATION_MODEL_ID`
+  or `CODEKB_BUSINESS_CONTEXT_MODEL_ID` between Converse-compatible model
+  families needs no code change (#188). Token reports for summarization and
+  business context no longer break out thinking tokens; they stay counted in
+  output.
+- The IAM statement that requires the guardrail on generation now covers every
+  Bedrock model except the Titan embedding model, so a model family added to the
+  allow statement is guarded too.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added

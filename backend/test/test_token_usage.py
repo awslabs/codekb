@@ -2,7 +2,7 @@
 
 Covers accumulation, merging, serialization round-trips, and the two
 extractors that pull authoritative counts from the LLM-inference response
-shapes the codebase produces (Anthropic invoke_model, Strands agent metrics).
+shapes the codebase produces (Bedrock Converse, Strands agent metrics).
 Embedding tokens are intentionally not tracked.
 """
 
@@ -12,15 +12,13 @@ from src.core.token_usage import (
     OP_AGENT_CHAT,
     OP_SPACE_CREATION,
     TokenUsage,
-    from_anthropic_invoke,
-    from_openai_invoke,
+    from_converse,
     from_strands_metrics,
     pricing_url,
 )
 
 
 CLAUDE = "us.anthropic.claude-opus-4-6-v1"
-QWEN = "qwen2.5-72b-instruct-v1:0"
 
 
 class TestTokenUsageAccumulation:
@@ -124,43 +122,28 @@ class TestSerialization:
 
 
 class TestExtractors:
-    def test_from_anthropic_invoke(self):
-        body = {"usage": {"input_tokens": 1200, "output_tokens": 340}}
-        u = from_anthropic_invoke(body, CLAUDE)
-        assert u.by_model[CLAUDE].input == 1200
-        assert u.by_model[CLAUDE].output == 340
-
-    def test_from_anthropic_invoke_missing_usage(self):
-        u = from_anthropic_invoke({}, CLAUDE)
-        assert u.is_empty()
-
-    def test_from_anthropic_invoke_reads_thinking_tokens(self):
-        body = {
+    def test_from_converse_adds_cached_input(self):
+        response = {
             "usage": {
-                "input_tokens": 52,
-                "output_tokens": 498,
-                "output_tokens_details": {"thinking_tokens": 312},
+                "inputTokens": 50,
+                "outputTokens": 340,
+                "totalTokens": 1590,
+                "cacheReadInputTokens": 1000,
+                "cacheWriteInputTokens": 200,
             }
         }
-        u = from_anthropic_invoke(body, CLAUDE)
-        assert u.by_model[CLAUDE].output == 498
-        assert u.by_model[CLAUDE].thinking == 312
+        u = from_converse(response, CLAUDE)
+        assert u.by_model[CLAUDE].input == 1250
+        assert u.by_model[CLAUDE].output == 340
 
-    def test_from_openai_invoke(self):
-        body = {"usage": {"prompt_tokens": 800, "completion_tokens": 250, "total_tokens": 1050}}
-        u = from_openai_invoke(body, QWEN)
-        assert u.by_model[QWEN].input == 800
-        assert u.by_model[QWEN].output == 250
-
-    def test_from_openai_invoke_missing_usage(self):
-        u = from_openai_invoke({}, QWEN)
+    def test_from_converse_missing_usage(self):
+        u = from_converse({}, CLAUDE)
         assert u.is_empty()
 
-    def test_from_openai_invoke_partial_usage(self):
-        body = {"usage": {"prompt_tokens": 400}}
-        u = from_openai_invoke(body, QWEN)
-        assert u.by_model[QWEN].input == 400
-        assert u.by_model[QWEN].output == 0
+    def test_from_converse_partial_usage(self):
+        u = from_converse({"usage": {"inputTokens": 400}}, CLAUDE)
+        assert u.by_model[CLAUDE].input == 400
+        assert u.by_model[CLAUDE].output == 0
 
     def test_from_strands_metrics(self):
         result = SimpleNamespace(

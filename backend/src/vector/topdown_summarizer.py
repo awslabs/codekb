@@ -19,20 +19,18 @@ from ..core.prompt_spotlighting import (
     BEGIN_UNTRUSTED,
     END_UNTRUSTED,
 )
-from ..core.bedrock_guardrail import GuardrailTarget, get_guardrail_kwargs
 from ..core.circuit_breaker import CircuitBreaker
 from ..core.language_directive import LanguageDirective, resolve_language_directive
 from ..core.llm_settings import (
     Workload,
-    anthropic_request_fields,
-    max_tokens_error,
+    converse_kwargs,
+    converse_text,
     settings_error_from_bedrock,
 )
 from ..core.llm_settings import resolve as resolve_llm_settings
 from ..core.token_usage import (
     TokenUsage,
-    from_anthropic_invoke,
-    from_openai_invoke,
+    from_converse,
     workload_record,
 )
 from .summarization_packer import (
@@ -303,7 +301,7 @@ class TopDownSummarizer:
         thread-safe, so guard the one-time lazy creation with the shared lock —
         otherwise every worker races to build the client on the first depth.
         The lock wraps only the creation (a microsecond check, once); the
-        invoke_model calls and reuse of an already-built client happen outside
+        converse calls and reuse of an already-built client happen outside
         the lock, so parallelism is unaffected.
         """
         with self._lock:
@@ -382,79 +380,48 @@ class TopDownSummarizer:
 
         model_id = self._llm.model_id
         full_prompt = build_prompt(prompt, self._bounded_input(input_text))
-        request = {
-            "anthropic_version": "bedrock-2023-05-31",
-            **anthropic_request_fields(self._llm),
-            "messages": [{"role": "user", "content": full_prompt}],
-        }
-        body = json.dumps(request)
+        request = converse_kwargs(self._llm, full_prompt)
         logger.debug(
-            f"bedrock.invoke_model: model={model_id}, "
+            f"bedrock.converse: model={model_id}, "
             f"region={self._bedrock_region}, prompt_len={len(full_prompt):,}, "
-            f"max_tokens={request['max_tokens']}, thinking={self._llm.thinking}, "
-            f"effort={self._llm.effort}"
+            f"max_tokens={request['inferenceConfig']['maxTokens']}, "
+            f"thinking={self._llm.thinking}, effort={self._llm.effort}"
         )
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
-                "bedrock.invoke_model full request:\n%s",
-                format_payload(
-                    {"modelId": model_id, "region": self._bedrock_region, "body": request}
-                ),
+                "bedrock.converse full request:\n%s",
+                format_payload({**request, "region": self._bedrock_region}),
             )
         t0 = time.perf_counter()
         try:
-            response = self._get_bedrock_client().invoke_model(
-                modelId=model_id,
-                body=body,
-                **get_guardrail_kwargs(GuardrailTarget.BOTO3_INVOKE_MODEL),
-            )
-            response_body_str = response["body"].read()
+            response = self._get_bedrock_client().converse(**request)
             elapsed_ms = (time.perf_counter() - t0) * 1000
             logger.debug(
-                f"bedrock.invoke_model ok: model={model_id}, "
-                f"response_bytes={len(response_body_str):,}, elapsed={elapsed_ms:.0f}ms"
+                f"bedrock.converse ok: model={model_id}, "
+                f"stop_reason={response.get('stopReason')}, elapsed={elapsed_ms:.0f}ms"
             )
-            response_body = json.loads(response_body_str, strict=False)
             # Record authoritative token usage from the response (best-effort —
             # never let accounting break summarization). Guarded by the lock
             # because summarize_all() may invoke this from multiple worker
             # threads when summarization.concurrency > 1, and TokenUsage.add()
             # does a non-atomic read-modify-write on the shared by_model dict.
             try:
-                if "qwen" in model_id.lower():
-                    usage_delta = from_openai_invoke(response_body, model_id)
-                else:
-                    usage_delta = from_anthropic_invoke(response_body, model_id)
+                usage_delta = from_converse(response, model_id)
                 with self._lock:
                     self.token_usage.merge(usage_delta)
             except Exception:  # pragma: no cover - defensive
                 logger.debug("token usage capture failed", exc_info=True)
             if logger.isEnabledFor(logging.DEBUG):
                 logger.debug(
-                    "bedrock.invoke_model full response:\n%s",
-                    format_payload(response_body),
+                    "bedrock.converse full response:\n%s",
+                    format_payload(response),
                 )
 
-            # InvokeModel API has different response formats based on the model.
-            # stop_reason is normalized to the Anthropic vocabulary ("max_tokens",
-            # "refusal", "end_turn", ...) so callers can detect output truncation.
-            if "qwen" in model_id.lower():
-                text = response_body["choices"][0]["message"]["content"]
-                finish = response_body["choices"][0].get("finish_reason")
-                stop_reason = "max_tokens" if finish == "length" else finish
-            else:
-                text = None
-                stop_reason = response_body.get("stop_reason")
-                for block in response_body["content"]:
-                    if block.get("type") == "text":
-                        text = block["text"]
-                        break
-                if text is None:
-                    if stop_reason == "max_tokens":
-                        raise max_tokens_error(self._llm)
-                    raise ValueError("No text content block in Bedrock response")
+            text = converse_text(response, self._llm)
             self._circuit_breaker.record_success()
-            return text, stop_reason
+            # Converse's stopReason is the same for every model family, so callers
+            # can detect truncation ("max_tokens") without knowing the model.
+            return text, response.get("stopReason")
         except Exception as e:
             elapsed_ms = (time.perf_counter() - t0) * 1000
             settings_error = settings_error_from_bedrock(e, self._llm)
@@ -470,7 +437,7 @@ class TopDownSummarizer:
                 raise RuntimeError(f"Bedrock call failed: {settings_error}") from e
             self._circuit_breaker.record_failure()
             logger.error(
-                f"bedrock.invoke_model failed after {elapsed_ms:.0f}ms: "
+                f"bedrock.converse failed after {elapsed_ms:.0f}ms: "
                 f"model={model_id}, region={self._bedrock_region}: {e}",
                 exc_info=True,
             )
@@ -552,9 +519,12 @@ class TopDownSummarizer:
                 )
             else:
                 logger.error("Could not recover any descriptions from the response")
-            if stop_reason == "max_tokens":
+            # guardrail_intervened is not a refusal: the masking guardrail reports it
+            # whenever it masks a value, and it replaces the model's own stop reason.
+            # Broken JSON under it may be a hidden max_tokens stop, so shrink and retry.
+            if stop_reason in ("max_tokens", "guardrail_intervened"):
                 outcome = _OUTCOME_TRUNCATED
-            elif stop_reason == "refusal":
+            elif stop_reason == "content_filtered":
                 outcome = _OUTCOME_REFUSED
             else:
                 outcome = _OUTCOME_UNPARSEABLE
@@ -562,7 +532,9 @@ class TopDownSummarizer:
         except Exception as e:
             logger.error(f"Unexpected error parsing LLM response: {e}")
             logger.error(f"Response preview: {response[:500]}...")
-            return {}, (_OUTCOME_REFUSED if stop_reason == "refusal" else _OUTCOME_UNPARSEABLE)
+            return {}, (
+                _OUTCOME_REFUSED if stop_reason == "content_filtered" else _OUTCOME_UNPARSEABLE
+            )
 
     def _is_cached(self, component_id: str) -> bool:
         """Check if component is in local cache."""

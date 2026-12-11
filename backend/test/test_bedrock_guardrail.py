@@ -1,6 +1,6 @@
 """Unit tests for the Bedrock guardrail attach helper.
 
-Pure config -> invoke_model kwargs mapping; no AWS, no network.
+Pure config -> converse kwargs mapping; no AWS, no network.
 """
 
 import logging
@@ -28,7 +28,7 @@ def _set(monkeypatch, *, enabled=True, guardrail_id="", version="DRAFT"):
 
 def test_boto3_target_uses_boto3_keys(monkeypatch):
     _set(monkeypatch, enabled=True, guardrail_id="gr-123", version="7")
-    assert get_guardrail_kwargs(GuardrailTarget.BOTO3_INVOKE_MODEL) == {
+    assert get_guardrail_kwargs(GuardrailTarget.BOTO3_CONVERSE) == {
         "guardrailIdentifier": "gr-123",
         "guardrailVersion": "7",
     }
@@ -44,22 +44,36 @@ def test_strands_target_uses_strands_keys(monkeypatch):
 
 def test_version_coerced_to_str(monkeypatch):
     _set(monkeypatch, enabled=True, guardrail_id="gr-123", version=7)
-    kwargs = get_guardrail_kwargs(GuardrailTarget.BOTO3_INVOKE_MODEL)
+    kwargs = get_guardrail_kwargs(GuardrailTarget.BOTO3_CONVERSE)
     assert kwargs["guardrailVersion"] == "7"
 
 
 def test_disabled_attaches_nothing(monkeypatch):
     _set(monkeypatch, enabled=False, guardrail_id="gr-123")
-    assert get_guardrail_kwargs(GuardrailTarget.BOTO3_INVOKE_MODEL) == {}
+    assert get_guardrail_kwargs(GuardrailTarget.BOTO3_CONVERSE) == {}
     assert get_guardrail_kwargs(GuardrailTarget.STRANDS_BEDROCK_MODEL) == {}
+
+
+def test_converse_kwargs_carry_the_guardrail(monkeypatch):
+    from src.core.llm_settings import LlmSettings, Workload, converse_kwargs
+
+    settings = LlmSettings(Workload.SUMMARIZATION, model_id="m", max_tokens=100)
+    _set(monkeypatch, enabled=True, guardrail_id="gr-123", version="7")
+    assert converse_kwargs(settings, "p")["guardrailConfig"] == {
+        "guardrailIdentifier": "gr-123",
+        "guardrailVersion": "7",
+    }
+
+    _set(monkeypatch, enabled=False, guardrail_id="gr-123")
+    assert "guardrailConfig" not in converse_kwargs(settings, "p")
 
 
 def test_attach_path_does_not_warn(monkeypatch, caplog):
     """The attach path is quiet; the missing-id warning is a startup concern."""
     _set(monkeypatch, enabled=True, guardrail_id="gr-123")
     with caplog.at_level(logging.WARNING):
-        get_guardrail_kwargs(GuardrailTarget.BOTO3_INVOKE_MODEL)
-        get_guardrail_kwargs(GuardrailTarget.BOTO3_INVOKE_MODEL)
+        get_guardrail_kwargs(GuardrailTarget.BOTO3_CONVERSE)
+        get_guardrail_kwargs(GuardrailTarget.BOTO3_CONVERSE)
     assert not caplog.records
 
 

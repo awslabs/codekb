@@ -35,7 +35,6 @@ To ask for something, or to tell us an item matters to you, [open an issue](http
 - **Custom Agent Hopper prompts** and a custom vocabulary per deployment.
 - **UI localization,** starting with Japanese.
 - **New languages and file types:** Scala, Groovy, CloudFormation templates (YAML and JSON), and Vue single-file components (`.vue`).
-- **Bedrock Converse API** for all model calls.
 
 ## Later
 

@@ -7,7 +7,7 @@ import pytest
 from src.analysis.repo_business_context_extractor import RepoBusinessContextExtractor
 from src.core.llm_settings import LlmSettings, Workload
 from src.core.models import Component, ComponentAttributes, ComponentType, Visibility
-from test.bedrock_fakes import FakeBedrockClient, anthropic_body
+from test.bedrock_fakes import FakeBedrockClient, converse_response
 
 
 def _component(
@@ -114,13 +114,12 @@ class TestRepoBusinessContextExtractor:
 
 
 class TestRepoBusinessContextExtractorResponseParsing:
-    """_call_bedrock selects the answer by content-block *type*.
+    """_call_bedrock selects the answer as the first block with a ``text`` key.
 
     Mirrors TestTopDownSummarizerResponseParsing — the two _call_bedrock
-    implementations carry the same block-selection logic, so they need the same
-    guarantees. With extended reasoning enabled the model emits a ``thinking``
-    block ahead of its answer; selecting by position rather than by type would
-    feed reasoning text into _parse_response.
+    implementations share the same block selection, so they need the same
+    guarantees. A reasoning model may emit a ``reasoningContent`` block ahead of
+    its answer; selecting by position rather than by key would miss the answer.
     """
 
     def _extractor(self, client):
@@ -130,27 +129,27 @@ class TestRepoBusinessContextExtractorResponseParsing:
         e._bedrock_region = "us-east-1"
         return e
 
-    def test_skips_thinking_block_and_returns_text(self):
-        client = FakeBedrockClient(anthropic_body("{}", thinking="internal reasoning"))
+    def test_skips_reasoning_block_and_returns_text(self):
+        client = FakeBedrockClient(converse_response("{}", reasoning="internal reasoning"))
         e = self._extractor(client)
 
         assert e._call_bedrock("INSTRUCTION", "repo metadata") == "{}"
 
-    def test_thinking_text_is_never_returned(self):
-        client = FakeBedrockClient(anthropic_body("{}", thinking="internal reasoning"))
+    def test_reasoning_text_is_never_returned(self):
+        client = FakeBedrockClient(converse_response("{}", reasoning="internal reasoning"))
         e = self._extractor(client)
 
         assert "internal reasoning" not in e._call_bedrock("INSTRUCTION", "repo metadata")
 
     def test_response_with_no_text_block_is_rejected(self):
-        client = FakeBedrockClient(anthropic_body(thinking="only reasoning"))
+        client = FakeBedrockClient(converse_response(reasoning="only reasoning"))
         e = self._extractor(client)
 
         with pytest.raises(ValueError):
             e._call_bedrock("INSTRUCTION", "repo metadata")
 
     def test_empty_content_list_is_rejected(self):
-        client = FakeBedrockClient(anthropic_body())
+        client = FakeBedrockClient(converse_response())
         e = self._extractor(client)
 
         with pytest.raises(ValueError):
@@ -180,14 +179,14 @@ class TestRepoBusinessContextExtractorLlmSettings:
     def test_thinking_is_sent(self):
         from test.bedrock_fakes import CapturingBedrockClient
 
-        client = CapturingBedrockClient(anthropic_body("{}"))
+        client = CapturingBedrockClient(converse_response("{}"))
         e = self._extractor(client, thinking="between_tools")
 
         e._call_bedrock("INSTRUCTION", "repo metadata")
 
-        body = client.sent_body()
-        assert body["thinking"] == {"type": "between_tools"}
-        assert body["max_tokens"] == 2048
+        request = client.sent_request()
+        assert request["additionalModelRequestFields"] == {"thinking": {"type": "between_tools"}}
+        assert request["inferenceConfig"] == {"maxTokens": 2048}
 
     def test_rejected_settings_raise_a_configuration_error(self):
         from src.core.logging_utils import ConfigurationError
@@ -202,9 +201,10 @@ class TestRepoBusinessContextExtractorLlmSettings:
             e._call_bedrock("INSTRUCTION", "repo metadata")
 
     def test_max_tokens_stop_without_text_names_the_setting(self):
-        body = anthropic_body(thinking="")
-        body["stop_reason"] = "max_tokens"
-        e = self._extractor(FakeBedrockClient(body), thinking="adaptive")
+        e = self._extractor(
+            FakeBedrockClient(converse_response(reasoning="", stop_reason="max_tokens")),
+            thinking="adaptive",
+        )
 
         with pytest.raises(ValueError, match="CODEKB_BUSINESS_CONTEXT_MAX_TOKENS"):
             e._call_bedrock("INSTRUCTION", "repo metadata")

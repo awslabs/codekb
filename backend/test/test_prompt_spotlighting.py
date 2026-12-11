@@ -9,7 +9,7 @@ marker-lookalikes are stripped before wrapping.
 
 from src.core import prompt_spotlighting as ps
 from src.core.llm_settings import LlmSettings, Workload
-from test.bedrock_fakes import CapturingBedrockClient, anthropic_body
+from test.bedrock_fakes import CapturingBedrockClient, converse_response
 
 
 class TestNeutralize:
@@ -105,7 +105,7 @@ class TestCallSiteWiring:
     def test_summarizer_call_bedrock_spotlights_input(self):
         from src.vector.topdown_summarizer import TopDownSummarizer
 
-        client = CapturingBedrockClient(anthropic_body("ok"))
+        client = CapturingBedrockClient(converse_response("ok"))
 
         s = TopDownSummarizer.__new__(TopDownSummarizer)
         s._bedrock_client = client
@@ -139,7 +139,7 @@ class TestCallSiteWiring:
             RepoBusinessContextExtractor,
         )
 
-        client = CapturingBedrockClient(anthropic_body("{}"))
+        client = CapturingBedrockClient(converse_response("{}"))
 
         e = RepoBusinessContextExtractor.__new__(RepoBusinessContextExtractor)
         e._bedrock_client = client

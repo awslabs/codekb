@@ -126,8 +126,9 @@ flowchart LR
 | **Deploy to AWS with CDK** (recommended) | A team needs a shared instance with sign-in. Creates ECS Fargate, CloudFront, AWS WAF and Amazon Cognito in your account. | [Deploying to AWS](docs/deployment.md) |
 | **Try it on your machine** | One person running CodeKB. No sign-in, reachable from localhost only. | [Local setup](docs/local.md) |
 
-Both need Amazon Bedrock access to a supported Claude model and to Titan Text
-Embeddings V2.
+Both need Amazon Bedrock access to a Claude model (or, for
+[summarization](docs/configuration.md#models), another text model that supports
+the Bedrock Converse API) and to Titan Text Embeddings V2.
 
 ## Documentation
 

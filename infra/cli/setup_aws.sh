@@ -319,14 +319,7 @@ GUARDRAIL_POLICY_STMTS=$(cat <<GUARDRAIL_POLICY
         "bedrock:InvokeModel",
         "bedrock:InvokeModelWithResponseStream"
       ],
-      "Resource": [
-        "arn:aws:bedrock:*::foundation-model/anthropic.claude-*",
-        "arn:aws:bedrock:*::foundation-model/qwen.*",
-        "arn:aws:bedrock:*:${CODEKB_AWS_ACCOUNT_ID}:inference-profile/*",
-        "arn:aws:bedrock:*:*:inference-profile/apac.*",
-        "arn:aws:bedrock:*:*:inference-profile/eu.*",
-        "arn:aws:bedrock:*:*:inference-profile/us.*"
-      ],
+      "NotResource": "arn:aws:bedrock:*::foundation-model/amazon.titan-embed-text-v2*",
       "Condition": {
         "StringNotLike": {
           "bedrock:GuardrailIdentifier": "${GUARDRAIL_ARN}*"

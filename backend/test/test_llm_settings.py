@@ -240,6 +240,19 @@ class TestBedrockErrors:
 
         assert isinstance(err, ConfigurationError)
 
+    def test_max_tokens_over_the_model_limit_is_a_settings_error(self, load):
+        s = self._settings(load, CODEKB_BEDROCK_MAX_TOKENS="128000")
+        err = settings_error_from_bedrock(
+            _validation_error(
+                "The maximum tokens you requested exceeds the model limit of 64000. "
+                "Try again with a maximum tokens value that is lower than 64000."
+            ),
+            s,
+        )
+
+        assert isinstance(err, ConfigurationError)
+        assert "CODEKB_BEDROCK_MAX_TOKENS" in str(err)
+
     @pytest.mark.parametrize(
         "exc",
         [
@@ -314,20 +327,16 @@ class TestStartupValidation:
 
 
 class _RecordingClient:
-    """Bedrock client that answers OK and records every request body."""
+    """Bedrock client that answers OK and records every ``converse`` request."""
 
     def __init__(self):
-        self.bodies: list[dict] = []
-        self.model_ids: list[str] = []
+        self.requests: list[dict] = []
 
-    def invoke_model(self, **kwargs):
-        import json
+    def converse(self, **kwargs):
+        from test.bedrock_fakes import converse_response
 
-        from test.bedrock_fakes import FakeBody, anthropic_bytes
-
-        self.bodies.append(json.loads(kwargs["body"]))
-        self.model_ids.append(kwargs["modelId"])
-        return {"body": FakeBody(anthropic_bytes("OK"))}
+        self.requests.append(kwargs)
+        return converse_response("OK")
 
 
 class TestStartupProbe:
@@ -342,7 +351,7 @@ class TestStartupProbe:
 
         self._probe(client)
 
-        assert client.bodies == []
+        assert client.requests == []
 
     def test_one_call_per_distinct_combination(self, load):
         # Summarization and overview share 128000; business vocabulary (2048) and
@@ -352,7 +361,11 @@ class TestStartupProbe:
 
         self._probe(client)
 
-        assert sorted(b["max_tokens"] for b in client.bodies) == [2048, 16000, 128000]
+        assert sorted(r["inferenceConfig"]["maxTokens"] for r in client.requests) == [
+            2048,
+            16000,
+            128000,
+        ]
 
     def test_identical_settings_share_one_call(self, load):
         load(
@@ -364,7 +377,7 @@ class TestStartupProbe:
 
         self._probe(client)
 
-        assert len(client.bodies) == 1
+        assert len(client.requests) == 1
 
     def test_probe_sends_the_configured_settings(self, load):
         load(
@@ -376,7 +389,21 @@ class TestStartupProbe:
 
         self._probe(client)
 
-        assert all(b["thinking"] == {"type": "between_tools"} for b in client.bodies)
+        assert all(
+            r["additionalModelRequestFields"]["thinking"] == {"type": "between_tools"}
+            for r in client.requests
+        )
+
+    def test_probe_sends_the_probe_prompt_through_converse(self, load):
+        from src.core.llm_startup_check import _PROBE_PROMPT
+
+        load(CODEKB_LLM_STARTUP_CHECK="true")
+        client = _RecordingClient()
+
+        self._probe(client)
+
+        assert client.requests
+        assert all(r["messages"][0]["content"][0]["text"] == _PROBE_PROMPT for r in client.requests)
 
     def test_rejected_settings_fail_startup(self, load):
         from test.bedrock_fakes import RejectingBedrockClient
@@ -594,8 +621,8 @@ class TestProbeSkipsDisabledWorkloads:
         probe_llm_settings(validate_llm_settings(), client_factory=lambda: client)
 
         # Summarization, business_context and chat; the Haiku overview would be a fourth.
-        assert len(client.bodies) == 3
-        assert HAIKU_55 not in client.model_ids
+        assert len(client.requests) == 3
+        assert HAIKU_55 not in [r["modelId"] for r in client.requests]
 
 
 class TestSettingsPageModels:
@@ -800,11 +827,11 @@ class TestOperationTokenRecords:
 
     def test_business_vocabulary_tokens_are_counted(self):
         from src.analysis.repo_business_context_extractor import RepoBusinessContextExtractor
-        from test.bedrock_fakes import FakeBedrockClient, anthropic_body
+        from test.bedrock_fakes import FakeBedrockClient, converse_response
 
         e = RepoBusinessContextExtractor.__new__(RepoBusinessContextExtractor)
         e._bedrock_client = FakeBedrockClient(
-            anthropic_body("{}", usage={"input_tokens": 300, "output_tokens": 40})
+            converse_response("{}", usage={"inputTokens": 300, "outputTokens": 40})
         )
         e._llm = LlmSettings(Workload.BUSINESS_CONTEXT, model_id=OPUS_46, max_tokens=2048)
         e._bedrock_region = "us-east-1"

@@ -27,7 +27,7 @@ class GuardrailTarget(Enum):
     Each value is the ``(id_key, version_key)`` that SDK expects.
     """
 
-    BOTO3_INVOKE_MODEL = ("guardrailIdentifier", "guardrailVersion")
+    BOTO3_CONVERSE = ("guardrailIdentifier", "guardrailVersion")
     STRANDS_BEDROCK_MODEL = ("guardrail_id", "guardrail_version")
 
 

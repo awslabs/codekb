@@ -63,22 +63,28 @@ For sign-in settings, see [Deploying to AWS → Sign-in](deployment.md#sign-in).
 
 ## Models
 
-CodeKB sends every generation request using the Anthropic Messages format. The
-supported path is Claude; the default is Claude Opus 4.6:
+CodeKB calls Bedrock through the Converse API, so summarization and business
+context work with any text model that supports Converse by changing the model
+id. Agent Hopper and the overviews also call tools, so their model must support
+tool use; to change only the others, set `CODEKB_SUMMARIZATION_MODEL_ID` and
+`CODEKB_BUSINESS_CONTEXT_MODEL_ID`. The default is Claude Opus 4.6:
 
 ```bash
 CODEKB_BEDROCK_MODEL_ID=us.anthropic.claude-opus-4-6-v1
 ```
 
 Use an inference-profile prefix (`us.`, `eu.`, `apac.`) available from
-`CODEKB_BEDROCK_REGION`. Other Claude models can have different token limits and
-accepted thinking settings. CodeKB can parse Qwen-style responses, but the
-repository doesn't contain an end-to-end Qwen invocation test, so treat that path
-as experimental rather than supported.
+`CODEKB_BEDROCK_REGION`. Other models can have different token limits and
+accepted thinking settings. Thinking and effort are Claude settings: leave them
+unset for other model families. The supplied IAM policies allow Claude only; to
+use another model family, add its model ARN to the policy's allow statement (see
+[Local setup](local.md#what-setup_awssh-creates) and
+[Deploying to AWS](deployment.md#prerequisites)).
 
 `CODEKB_BEDROCK_MAX_TOKENS` (65,000 in `.env.example`) must not exceed the
 selected model's output limit. For example, a model capped at 64,000 requires a
-lower value. The startup check reports a value the model rejects.
+lower value, and other model families often have much lower limits. The startup
+check reports a value the model rejects.
 
 The embedding model, Titan Text Embeddings V2, can't be changed because the
 vector index is built for its dimensions.
@@ -104,7 +110,9 @@ override the shared settings:
 - CodeKB sends thinking and effort values to Bedrock unchanged. Which values a
   model accepts is listed under
   [adaptive thinking](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-adaptive-thinking.html)
-  in the Bedrock documentation. Thinking tokens are billed as output.
+  in the Bedrock documentation. Thinking tokens are billed as output. Token
+  reports for summarization and business context count them in output and don't
+  show them separately.
 - When the chat's thinking type is `adaptive`, Agent Hopper shows the model's
   summarized reasoning.
 - `CODEKB_BEDROCK_REASONING` and `CODEKB_BEDROCK_REASONING_BUDGET_TOKENS` are
