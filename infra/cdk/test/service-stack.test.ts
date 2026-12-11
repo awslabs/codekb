@@ -87,3 +87,14 @@ test("ServiceStack turns the guardrail off in the container when disabled", () =
     !JSON.stringify(enabled).includes("CODEKB_BEDROCK_GUARDRAIL_ENABLED"),
   );
 });
+
+test("ServiceStack runs the API container behind an init process", () => {
+  synth().hasResourceProperties("AWS::ECS::TaskDefinition", {
+    ContainerDefinitions: Match.arrayWith([
+      Match.objectLike({
+        Name: "codekb-api",
+        LinuxParameters: { InitProcessEnabled: true },
+      }),
+    ]),
+  });
+});
