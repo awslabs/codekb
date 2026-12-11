@@ -649,6 +649,7 @@ class SourceCodeProvider:
             # waiting on it.
             self.make_room(incoming_space_id=space_id)
 
+            local_path.parent.mkdir(parents=True, exist_ok=True)
             archive_path = local_path.parent / f"{space_id}-source.tar.gz"
 
             logger.info(f"Downloading source archive from s3://{bucket}/{key}")
@@ -672,8 +673,8 @@ class SourceCodeProvider:
                 raise SourceNotAvailableError(space_id) from e
 
             # Clear a leftover staging directory from a run that died mid-run.
-                discard_directory(staging_path)
-                try:
+            discard_directory(staging_path)
+            try:
                 with tarfile.open(archive_path, "r:gz") as tar:
                     tar.extractall(path=staging_path, filter="data")
                     # Size the tree from the archive's own member table rather than
