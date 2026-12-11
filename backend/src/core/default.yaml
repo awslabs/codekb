@@ -428,6 +428,10 @@ features:
 
   # Ability to generate Space Overview + Hyperspace Overview.   
   overview_generation_enabled: true
+  # Agent Hopper, the web chat (chat and impact analysis modes). When false
+  # (CODEKB_AGENT_HOPPER_ENABLED=false), the chat endpoints refuse requests and
+  # the UI shows Agent Hopper greyed out. Space Overview generation is separate.
+  agent_hopper_enabled: true
 
   # Allow a Git host to resolve to a private or loopback address (default false).
   # CodeKB resolves the host after the allowlist passes and refuses to clone if it
