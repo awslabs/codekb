@@ -138,7 +138,29 @@ export interface ServiceStackProps extends cdk.StackProps {
   otelLogsEndpoint?: string;
   /** OTel deployment.environment resource attribute. Defaults to the resource prefix. */
   otelDeploymentEnvironment?: string;
+  /**
+   * Run the api container with a read-only root filesystem. Writable paths are
+   * limited to the task volumes in WRITABLE_PATHS. Default: false (the image
+   * root stays writable) until the paths have been proven on a live deployment.
+   */
+  readonlyRootFilesystem?: boolean;
 }
+
+/**
+ * Paths the service writes to at runtime, mounted as non-persistent task
+ * volumes when the root filesystem is read-only. They share the task's
+ * ephemeral storage (ephemeralStorageGiB), so the source cache keeps its
+ * capacity.
+ *   /tmp          source cache and pipeline working trees (/tmp/codekb, see
+ *                 SOURCE_CACHE_ROOT in backend/src/service/source_provider.py),
+ *                 plus anything libraries put in the system temp dir.
+ *   /home/codekb  HOME, which git and the AWS SDK resolve config through
+ *                 (see the Dockerfile).
+ */
+export const WRITABLE_PATHS: Record<string, string> = {
+  tmp: "/tmp",
+  home: "/home/codekb",
+};
 
 /**
  * Unified ECS Fargate service: FastAPI (REST API + analysis worker).
@@ -340,7 +362,7 @@ export class ServiceStack extends cdk.Stack {
     const hasGuardrailArn = guardrailEnabled && guardrailArn.length > 0;
 
     // Container — runs FastAPI via uvicorn, serving both the API and the SPA
-    taskDef.addContainer("api", {
+    const apiContainer = taskDef.addContainer("api", {
       containerName: "codekb-api",
       image: ecs.ContainerImage.fromAsset(repoRoot, {
         file: "Dockerfile",
@@ -350,6 +372,7 @@ export class ServiceStack extends cdk.Stack {
         ...(props.spaBuildArgs && { buildArgs: props.spaBuildArgs }),
       }),
       portMappings: [{ containerPort: 8000 }],
+      ...(props.readonlyRootFilesystem && { readonlyRootFilesystem: true }),
       logging: ecs.LogDrivers.awsLogs({
         streamPrefix: "codekb",
         logGroup: new logs.LogGroup(this, "ServiceLogs", {
@@ -457,6 +480,20 @@ export class ServiceStack extends cdk.Stack {
         retries: 3,
       },
     });
+
+    // Read-only root: give the service its writable paths as non-persistent
+    // task volumes (no host path, so ECS backs them with the task ephemeral
+    // storage). Skipped by default, so the container is unchanged.
+    if (props.readonlyRootFilesystem) {
+      for (const [name, containerPath] of Object.entries(WRITABLE_PATHS)) {
+        taskDef.addVolume({ name });
+        apiContainer.addMountPoints({
+          sourceVolume: name,
+          containerPath,
+          readOnly: false,
+        });
+      }
+    }
 
     // S3 access — object ops via grantReadWrite. Referenced by name (not the
     // Storage bucket object) so this stack has no CloudFormation dependency on

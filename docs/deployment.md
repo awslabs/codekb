@@ -159,6 +159,7 @@ count, and old-object retention.
 | `CODEKB_LOG_PAYLOAD_MAX` | `4000` | Characters logged per payload at `DEBUG`. `0` uncaps payload dumps, which can include source code |
 | `CODEKB_COGNITO_REGION`, `CODEKB_COGNITO_IDP_NAME` | unset | For a reused pool: its region, and a federated provider to send users to |
 | `CODEKB_COGNITO_PREFIX` | `<prefix>-<account>` | Hosted-UI domain prefix for a new pool. Must be unique in the region |
+| `CODEKB_READONLY_ROOT_FS` | `false` | `true` runs the container with a read-only root filesystem and writable task volumes at `/tmp` (source cache and working trees) and `/home/codekb` (git and AWS config). Off until proven on a live deployment. Any value other than `true` or `false` fails at synth |
 | `CODEKB_ALLOW_LOCALHOST_REDIRECTS` | unset | `true` adds `http://localhost:5173` callbacks, for UI development. Never in production |
 
 ### OIDC federation
