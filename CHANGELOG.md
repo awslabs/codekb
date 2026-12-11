@@ -15,8 +15,17 @@ infrastructure together.
 
 ### Added
 
+- `CODEKB_READONLY_ROOT_FS=true` runs the service container with a read-only root
+  filesystem and writable task volumes at `/tmp` and `/home/codekb`. It is opt-in and
+  off by default, so existing deployments are unchanged. Any value other than `true` or
+  `false` fails at synth.
+- The three base images in the `Dockerfile` are pinned to multi-arch digests, so two
+  builds of the same commit use the same Node and OS base. `RELEASING.md` explains how
+  to refresh them.
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
+- `npm test` in `infra/cdk` now runs CDK assertions with Node's built-in test runner (no new
+  dependency). The first test file covers `ServiceStack`.
 
 ## [1.2.0] - 2026-12-01
 
