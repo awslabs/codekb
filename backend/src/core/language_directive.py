@@ -43,6 +43,7 @@ MAX_LANGUAGE_SETTING_LENGTH = 35
 _LANGUAGE_DISPLAY_NAMES: dict[str, str] = {
     "en": "English",
     "ja": "Japanese",
+    "ko": "Korean",
 }
 
 
