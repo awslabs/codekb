@@ -29,6 +29,15 @@ infrastructure together.
   nested function of another function, also in another file or language. Such
   a local is now visible only in its own function and in the functions nested
   in it, at any depth, but not in the methods of a class defined in it (#29).
+- In Python code, `self.x()` linked to the last indexed method named `x` in
+  any class, also in another language, and the target changed with the file
+  order. `cls.x()` and `super().x()` calls had no edge, and a call to a
+  builtin such as `len()` could link to a function with that name. These calls
+  now follow Python's rules: `self`, `cls` and `super()` go through the
+  caller's class and its bases in method resolution order, and a bare name
+  goes through the enclosing functions, the module and its imports. When a
+  base class outside the repository comes before the method in that order, the
+  call gets no edge (#29).
 
 ## [1.2.1] - 2026-12-13
 
