@@ -110,6 +110,12 @@ infrastructure together.
   `this` type is an interface, a generic parameter or a base class still links
   when there is no exact match, because inheritance isn't tracked.
 
+### Fixed
+
+- `backend/test/run_tests.sh` now measures coverage of the `src` package. It passed
+  `--cov=codekb`, which is not an importable module, so the coverage report was empty
+  ("No data to report"). Its usage text now names the `test/` directory.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
