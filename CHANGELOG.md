@@ -13,6 +13,29 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Changed
+
+- The summarization prompt of a function or method whose call graph reaches a
+  constructor showed the constructor and stopped there. It now also shows the
+  code that the constructor calls, so the generated description of such a
+  function can change when CodeKB describes it again (#35).
+
+### Fixed
+
+- Constructors (C++, C#, Dart, Java, JavaScript, PHP and Ruby) were left out of
+  the call graph. Trace flow on a constructor failed with HTTP 500 (internal
+  server error), and the `trace_flow` MCP tool returned the error "Component
+  not found". A constructor's own calls had no edges. Show dependencies on a
+  method, and the `show_dependencies` MCP tool, did not list the constructors
+  that call it. Constructors are now in the call graph, so these calls, flows
+  and callers appear. Constructors still get no generated description (#35).
+- A PHP `parent::method()` call was linked to the first component with that
+  name in the space, which could be in an unrelated class, and the result
+  changed with the file order. It is now linked to the member of the class
+  named in `extends`. The call gets no edge in a trait or in a class without
+  `extends`, when the parent class does not define the member itself, or when
+  `extends` names an alias from `use ... as` (#35).
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
