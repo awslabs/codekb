@@ -110,6 +110,11 @@ infrastructure together.
   `this` type is an interface, a generic parameter or a base class still links
   when there is no exact match, because inheritance isn't tracked.
 
+### Fixed
+
+- Reading a generated component description from the vector store now checks that the key
+  belongs to the requested space. Ids of the space being queried are unaffected.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
