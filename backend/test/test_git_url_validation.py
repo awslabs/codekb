@@ -279,7 +279,7 @@ class TestSubprocessEnvHardening:
     def test_env_is_passed_to_clone(self):
         codekb_service = object.__new__(CodeKBService)
         with patch.object(CodeKBService, "_update_pipeline_status"):
-            with patch("src.service.codekb_service.subprocess.run") as mock_run:
+            with patch("src.service.codekb_service.run_git_with_stall") as mock_run:
                 mock_run.return_value = type("R", (), {"returncode": 1, "stderr": "err"})()
                 codekb_service._acquire_source_git("space-id", "/tmp/x", "https://github.com/o/r.git")
                 mock_run.assert_called_once()

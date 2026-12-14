@@ -110,6 +110,13 @@ infrastructure together.
   `this` type is an interface, a generic parameter or a base class still links
   when there is no exact match, because inheritance isn't tracked.
 
+### Fixed
+
+- A git clone or fetch now ends when git has made no progress for `analysis.git_stall_seconds`
+  (`CODEKB_GIT_STALL_SECONDS`, default 300), instead of after a fixed 300 s (first clone, refresh clone) or 120 s
+  (refresh fetch). A large repository that is still transferring is no longer killed, and a hung connection is
+  stopped as soon as the window passes. A stalled first clone fails with a message that says so.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added

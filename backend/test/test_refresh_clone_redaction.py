@@ -42,9 +42,12 @@ def test_clone_shallow_redacts_the_token_in_its_log_and_error(tmp_path, caplog):
 def test_a_token_git_echoes_in_stderr_is_redacted_from_the_error(tmp_path, monkeypatch, call):
     # Faked: current git strips it from "unable to access", but older git and server messages don't.
     stderr = f"fatal: unable to access '{URL}/': The requested URL returned error: 403\n"
-    monkeypatch.setattr(
-        git_ops, "run_git", lambda argv, **kw: subprocess.CompletedProcess(argv, 128, "", stderr)
-    )
+
+    def failed(argv, **kw):
+        return subprocess.CompletedProcess(argv, 128, "", stderr)
+
+    monkeypatch.setattr(git_ops, "run_git", failed)
+    monkeypatch.setattr(git_ops, "run_git_with_stall", failed)
 
     with pytest.raises(GitCommandError) as exc_info:
         call(tmp_path)
