@@ -13,6 +13,14 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Fixed
+
+- The call graph depended on the order in which the file system listed files,
+  so the same repository could get different call edges on two machines, and a
+  refresh could differ from a full index. Files and components are now read in
+  path and line order, so a call that could match several components with the
+  same name links to the same component in every run (#29).
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
