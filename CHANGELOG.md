@@ -110,6 +110,16 @@ infrastructure together.
   `this` type is an interface, a generic parameter or a base class still links
   when there is no exact match, because inheritance isn't tracked.
 
+### Fixed
+
+- A source file that is not valid UTF-8 (for example a Latin-1 file with an
+  accented character in a comment) no longer loses every component. Previously
+  the Python, Java, Go, JavaScript, TypeScript, Kotlin, C#, Rust, PHP and
+  Terraform parsers failed on the first undecodable byte and recorded
+  `Component extraction failed: 'utf-8' codec can't decode byte ...`. Such bytes
+  are now read as `_`, so offsets and line numbers are unchanged; an accented
+  character inside a name appears as `_` in that name.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
