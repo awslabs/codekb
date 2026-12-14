@@ -20,6 +20,11 @@ infrastructure together.
   refresh could differ from a full index. Files and components are now read in
   path and line order, so a call that could match several components with the
   same name links to the same component in every run (#29).
+- A function or variable nested in an overloaded function or method (such as a
+  Python `@overload` implementation or a property setter) kept a parent id
+  that no component had after the overloads got distinct ids, so a call to it
+  from that definition could link to another component with the same name. It
+  now points at the definition that holds it. V2 spaces only (#29).
 
 ## [1.2.1] - 2026-12-13
 

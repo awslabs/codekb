@@ -455,6 +455,10 @@ class CodeAnalyzer:
         already carries the path-hashed file prefix and the enclosing-class
         chain, so grouping by exact id within one file catches every real
         collision and nothing spurious.
+
+        A component nested in a renamed definition (a function or a variable
+        inside the implementation of an ``@overload`` group) gets the new id as
+        its parent, as the Ruby and Dart qualifiers do when they change ids.
         """
         from collections import defaultdict
 
@@ -464,11 +468,14 @@ class CodeAnalyzer:
         parent_ids = {c.parent_component for c in components if c.parent_component}
 
         groups: Dict[str, List["Component"]] = defaultdict(list)
+        children_by_parent: Dict[str, List["Component"]] = defaultdict(list)
         for comp in components:
             if comp.type in self._DISAMBIGUATABLE:
                 groups[comp.id].append(comp)
+            if comp.parent_component:
+                children_by_parent[comp.parent_component].append(comp)
 
-        for group in groups.values():
+        for comp_id, group in groups.items():
             if len(group) < 2:
                 continue
             # C/C++ prototype-vs-definition sharing an id is a deliberate merge
@@ -502,6 +509,14 @@ class CodeAnalyzer:
                     unique = f"{disc}{n}"
                 used.add(unique)
                 comp.id = f"{comp.id}{DISAMBIG_SEP}{unique}"
+
+            # The children still name the old id; each one belongs to the
+            # member whose lines hold it.
+            for child in children_by_parent.get(comp_id, ()):
+                for member in group:
+                    if member.line_number <= child.line_number <= member.end_line_number:
+                        child.parent_component = member.id
+                        break
 
     def _collision_discriminator(self, comp: "Component") -> str:
         """Discriminator appended after ``DISAMBIG_SEP`` for one colliding member.
