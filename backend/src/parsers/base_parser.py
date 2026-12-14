@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from typing import List, Optional, Any
 from pathlib import Path
 
+from ..core.logging_utils import get_logger
 from ..core.models import (
     Component,
     ComponentType,
@@ -17,6 +18,8 @@ from ..core.models import (
     NAME_SEP,
     path_prefix,
 )
+
+logger = get_logger(__name__)
 
 
 class BaseLanguageParser(ABC):
@@ -129,8 +132,12 @@ class BaseLanguageParser(ABC):
         if text is not None:
             try:
                 return text.decode("utf-8", "replace")
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug(
+                    "Could not decode the text of a %s node, falling back to source lines: %s",
+                    getattr(node, "type", "?"),
+                    e,
+                )
 
         if source_lines is None:
             return "unknown"
@@ -147,7 +154,12 @@ class BaseLanguageParser(ABC):
                     lines.append(source_lines[row])
                 lines.append(source_lines[end_row][:end_col])
                 return "\n".join(lines)
-        except (IndexError, AttributeError):
+        except (IndexError, AttributeError) as e:
+            logger.debug(
+                "Could not read the text of a %s node from source lines, using 'unknown': %s",
+                getattr(node, "type", "?"),
+                e,
+            )
             return "unknown"
 
     def _get_node_text_simple(self, node: Any) -> str:
@@ -156,7 +168,12 @@ class BaseLanguageParser(ABC):
             if hasattr(node, "text"):
                 return node.text.decode("utf-8")
             return "unknown"
-        except Exception:
+        except Exception as e:
+            logger.debug(
+                "Could not decode the text of a %s node, using 'unknown': %s",
+                getattr(node, "type", "?"),
+                e,
+            )
             return "unknown"
 
     def _create_component(

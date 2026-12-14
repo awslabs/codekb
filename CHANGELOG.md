@@ -110,6 +110,10 @@ infrastructure together.
   `this` type is an interface, a generic parameter or a base class still links
   when there is no exact match, because inheritance isn't tracked.
 
+### Changed
+
+- Go and shared parser errors that were swallowed are now logged at DEBUG.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added

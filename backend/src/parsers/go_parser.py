@@ -6,7 +6,10 @@ from typing import List, Optional, Any
 from pathlib import Path
 
 from .base_parser import BaseLanguageParser
+from ..core.logging_utils import get_logger
 from ..core.models import Component, ComponentType, ComponentAttributes, Parameter, Visibility
+
+logger = get_logger(__name__)
 
 
 class GoParser(BaseLanguageParser):
@@ -118,8 +121,12 @@ class GoParser(BaseLanguageParser):
                                 if subchild.type == "identifier":
                                     param_name = self._get_node_text(subchild, source_lines)
                                     parameters.append(Parameter(name=param_name, required=False))
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(
+                "Go parameter extraction failed on a %s node; returning the parameters found so far: %s",
+                getattr(function_node, "type", "?"),
+                e,
+            )
 
         return parameters
 
@@ -161,7 +168,13 @@ class GoParser(BaseLanguageParser):
                 attributes,
                 parent_component,
             )
-        except Exception:
+        except Exception as e:
+            logger.debug(
+                "Go function component extraction failed on a %s node in %s; skipping it: %s",
+                getattr(node, "type", "?"),
+                file_path,
+                e,
+            )
             return None
 
     def _extract_method_component(
@@ -211,7 +224,13 @@ class GoParser(BaseLanguageParser):
                 attributes,
                 parent_component,
             )
-        except Exception:
+        except Exception as e:
+            logger.debug(
+                "Go method component extraction failed on a %s node in %s; skipping it: %s",
+                getattr(node, "type", "?"),
+                file_path,
+                e,
+            )
             return None
 
     def _extract_receiver_type(self, receiver_node: Any, source_lines: List[str]) -> Optional[str]:
@@ -228,8 +247,12 @@ class GoParser(BaseLanguageParser):
                             for type_child in subchild.children:
                                 if type_child.type == "type_identifier":
                                     return self._get_node_text(type_child, source_lines)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(
+                "Go receiver type extraction failed on a %s node; receiver type unknown: %s",
+                getattr(receiver_node, "type", "?"),
+                e,
+            )
         return None
 
     def _extract_type_components(
@@ -246,8 +269,13 @@ class GoParser(BaseLanguageParser):
                     )
                     if component:
                         components.append(component)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(
+                "Go type declaration extraction failed on a %s node in %s; keeping the types found so far: %s",
+                getattr(node, "type", "?"),
+                file_path,
+                e,
+            )
 
         return components
 
@@ -304,7 +332,13 @@ class GoParser(BaseLanguageParser):
                 attributes,
                 parent_component,
             )
-        except Exception:
+        except Exception as e:
+            logger.debug(
+                "Go type spec extraction failed on a %s node in %s; skipping it: %s",
+                getattr(node, "type", "?"),
+                file_path,
+                e,
+            )
             return None
 
     def _extract_const_components(
@@ -321,8 +355,13 @@ class GoParser(BaseLanguageParser):
                     )
                     if component:
                         components.append(component)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(
+                "Go const declaration extraction failed on a %s node in %s; keeping the constants found so far: %s",
+                getattr(node, "type", "?"),
+                file_path,
+                e,
+            )
 
         return components
 
@@ -361,7 +400,13 @@ class GoParser(BaseLanguageParser):
                 attributes,
                 parent_component,
             )
-        except Exception:
+        except Exception as e:
+            logger.debug(
+                "Go const spec extraction failed on a %s node in %s; skipping it: %s",
+                getattr(node, "type", "?"),
+                file_path,
+                e,
+            )
             return None
 
     def _extract_var_components(
@@ -378,8 +423,13 @@ class GoParser(BaseLanguageParser):
                     )
                     if component:
                         components.append(component)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(
+                "Go var declaration extraction failed on a %s node in %s; keeping the variables found so far: %s",
+                getattr(node, "type", "?"),
+                file_path,
+                e,
+            )
 
         return components
 
@@ -418,5 +468,11 @@ class GoParser(BaseLanguageParser):
                 attributes,
                 parent_component,
             )
-        except Exception:
+        except Exception as e:
+            logger.debug(
+                "Go var spec extraction failed on a %s node in %s; skipping it: %s",
+                getattr(node, "type", "?"),
+                file_path,
+                e,
+            )
             return None
