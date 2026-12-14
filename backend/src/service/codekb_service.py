@@ -163,6 +163,16 @@ def overview_generation_enabled() -> bool:
     return bool(require_config("features.overview_generation_enabled"))
 
 
+def business_relevance_enabled() -> bool:
+    """Whether spaces may score business relevance and skip low-relevance functions."""
+    return bool(require_config("features.business_relevance_enabled"))
+
+
+def agent_hopper_enabled() -> bool:
+    """Whether the Agent Hopper chat (chat and impact analysis) is enabled."""
+    return bool(require_config("features.agent_hopper_enabled"))
+
+
 def git_private_addresses_allowed() -> bool:
     """Whether a Git host may resolve to a private or loopback address.
 
@@ -3371,13 +3381,15 @@ class CodeKBService:
             if not comp:
                 return {}
             behavior = comp.business_behavior
-            return {
+            metadata = {
                 "business_relevance_score": behavior.business_relevance_score,
                 "business_relevance_tier": behavior.business_relevance_tier,
                 "business_relevance_reasons": behavior.business_relevance_reasons,
                 "business_relevance_signals": behavior.business_relevance_signals,
                 "business_relevance_contributions": behavior.business_relevance_contributions,
             }
+            # An unscored component has no score or tier to report.
+            return {key: value for key, value in metadata.items() if value is not None}
         except Exception as e:
             logger.debug(
                 f"Could not load relevance metadata for '{component_id}' in '{space_id}': {e}"
