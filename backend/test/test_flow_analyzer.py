@@ -14,6 +14,7 @@ from src.core.models import (
     Component,
     ComponentAttributes,
     ComponentType,
+    ExecutionFlow,
     Visibility,
 )
 from src.flow.flow_analyzer import FlowAnalyzer
@@ -92,6 +93,50 @@ class TestTraceExecutionFlow:
         # a → b → c, so at minimum "b" and "c" should appear in the traced flow.
         assert "b" in called
         assert "c" in called
+
+    def test_each_step_records_its_depth(self):
+        analyzer = _build_analyzer_with_graph(
+            {
+                "a": ["b", "d"],
+                "b": ["c"],
+                "c": [],
+                "d": [],
+            }
+        )
+
+        flow = analyzer.trace_execution_flow("a", depth=5)
+
+        assert [(s.caller, s.component, s.depth) for s in flow.flow_steps] == [
+            ("a", "b", 1),
+            ("b", "c", 2),
+            ("a", "d", 1),
+        ]
+        assert [s["depth"] for s in flow.to_dict()["flow_steps"]] == [1, 2, 1]
+        round_trip = ExecutionFlow.from_dict(flow.to_dict())
+        assert [s.depth for s in round_trip.flow_steps] == [1, 2, 1]
+        assert round_trip.total_depth == 2
+
+    def test_total_depth_is_the_deepest_step_not_the_step_count(self):
+        # Four direct calls and no nested call: four steps, depth 1.
+        fan_out = _build_analyzer_with_graph({"a": ["b", "c", "d", "e"]})
+        assert fan_out.trace_execution_flow("a", depth=5).total_depth == 1
+
+        chain = _build_analyzer_with_graph({"a": ["b", "x"], "b": ["c"], "c": ["d"]})
+        assert chain.trace_execution_flow("a", depth=5).total_depth == 3
+
+    def test_mcp_output_indents_nested_calls(self):
+        from src.mcp.tools.flow_tools import _format_flow
+
+        analyzer = _build_analyzer_with_graph({"a": ["b", "d"], "b": ["c"]})
+        text = _format_flow(analyzer.trace_execution_flow("a", depth=5).to_dict())
+
+        def indent(edge: str) -> int:
+            line = next(ln for ln in text.splitlines() if ln.endswith(edge))
+            step_text = line.split(". ", 1)[1]
+            return len(step_text) - len(step_text.lstrip())
+
+        assert "Depth: 2" in text
+        assert indent("a --> b") == indent("a --> d") < indent("b --> c")
 
 
 class TestAnalyzeDependencies:

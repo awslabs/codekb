@@ -110,6 +110,14 @@ infrastructure together.
   `this` type is an interface, a generic parameter or a base class still links
   when there is no exact match, because inheritance isn't tracked.
 
+### Fixed
+
+- `trace_flow` reported the number of steps as the flow's depth, and its steps
+  carried no depth, so the MCP output and the web UI showed nested calls flat.
+  Each step now has a `depth`, its nesting level in the trace (1 for a call the
+  start component makes), and `total_depth` is the deepest level the trace
+  reached.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
