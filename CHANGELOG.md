@@ -110,6 +110,12 @@ infrastructure together.
   `this` type is an interface, a generic parameter or a base class still links
   when there is no exact match, because inheritance isn't tracked.
 
+### Fixed
+
+- Go parser: structs are now indexed as `class` and interfaces as `interface`; they were all
+  indexed as `constant`. Re-analyse or refresh a space to pick this up; component ids do not
+  change.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
