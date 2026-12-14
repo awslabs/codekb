@@ -110,6 +110,13 @@ infrastructure together.
   `this` type is an interface, a generic parameter or a base class still links
   when there is no exact match, because inheritance isn't tracked.
 
+### Fixed
+
+- The infrastructure readiness check now looks for the git-credentials KMS key
+  (`gitcreds.kms_key_arn`) in the region named in its ARN instead of the S3
+  bucket's region, so a key in a different region from the bucket is no longer
+  reported as missing. A value that is not a KMS ARN still uses the bucket's region.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
