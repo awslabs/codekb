@@ -114,30 +114,46 @@ class PythonParser(BaseLanguageParser):
         try:
             for child in function_node.children:
                 if child.type == "parameters":
-                    for param_child in child.children:
-                        if param_child.type == "identifier":
-                            param_name = self._get_node_text(param_child, source_lines)
-                            parameters.append(Parameter(name=param_name, required=True))
-                        elif param_child.type == "default_parameter":
-                            param_name = (
-                                self._get_node_text(param_child.children[0], source_lines)
-                                if param_child.children
-                                else "unknown"
-                            )
-                            default_value = (
-                                self._get_node_text(param_child.children[2], source_lines)
-                                if len(param_child.children) > 2
-                                else None
-                            )
-                            parameters.append(
-                                Parameter(
-                                    name=param_name, default_value=default_value, required=False
-                                )
-                            )
+                    for param_child in child.named_children:
+                        parameter = self._parse_parameter(param_child, source_lines)
+                        if parameter is not None:
+                            parameters.append(parameter)
         except Exception:
             pass
 
         return parameters
+
+    def _parse_parameter(self, node: Any, source_lines: List[str]) -> Optional[Parameter]:
+        """Convert one child of a ``parameters`` node, or None if it is not a parameter.
+
+        Bare ``*`` and ``/`` separators and comments are skipped. Splat names
+        keep their ``*`` / ``**`` prefix so they stay distinguishable.
+        """
+        kind = node.type
+        if kind == "identifier":
+            return Parameter(name=self._get_node_text(node, source_lines), required=True)
+        if kind in ("list_splat_pattern", "dictionary_splat_pattern"):
+            return Parameter(name=self._get_node_text(node, source_lines), required=False)
+        if kind == "typed_parameter":
+            type_node = node.child_by_field_name("type")
+            type_hint = self._get_node_text(type_node, source_lines) if type_node else None
+            name_node = next((c for c in node.named_children if c.type != "type"), None)
+            if name_node is None:
+                return None
+            name = self._get_node_text(name_node, source_lines)
+            splat = name_node.type in ("list_splat_pattern", "dictionary_splat_pattern")
+            return Parameter(name=name, type_hint=type_hint, required=not splat)
+        if kind in ("default_parameter", "typed_default_parameter"):
+            name_node = node.child_by_field_name("name")
+            value_node = node.child_by_field_name("value")
+            type_node = node.child_by_field_name("type")
+            return Parameter(
+                name=self._get_node_text(name_node, source_lines) if name_node else "unknown",
+                type_hint=self._get_node_text(type_node, source_lines) if type_node else None,
+                default_value=self._get_node_text(value_node, source_lines) if value_node else None,
+                required=False,
+            )
+        return None
 
     def _extract_function_component(
         self, node: Any, source_lines: List[str], file_path: Path, parent_component: Optional[str]

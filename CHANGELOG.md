@@ -110,6 +110,12 @@ infrastructure together.
   `this` type is an interface, a generic parameter or a base class still links
   when there is no exact match, because inheritance isn't tracked.
 
+### Fixed
+
+- Python parser: `parameters` now includes parameters with type annotations, annotated defaults and
+  `*args` / `**kwargs`; previously only plain and untyped-default parameters were recorded. Existing
+  spaces pick this up on re-analysis; component ids do not change.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
