@@ -110,6 +110,12 @@ infrastructure together.
   `this` type is an interface, a generic parameter or a base class still links
   when there is no exact match, because inheritance isn't tracked.
 
+### Fixed
+
+- The UI no longer shows "[object Object]" when the API rejects a request with a
+  validation error; it shows the field and the message (for example
+  `git_url: Field required`).
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
