@@ -15,12 +15,105 @@ infrastructure together.
 
 ### Added
 
+- C# 14 extension blocks (`extension(Order o) { ... }` and the static form
+  `extension(Order) { ... }`). Their methods and properties were missing from
+  the index, and two `extension#<hash>` constructors appeared instead. Block
+  members are now indexed under their static class, methods are marked as
+  extension methods, and calls to them (`order.ToDto()`, `Order.Create()`) are
+  linked by the block's receiver type, like classic `this`-parameter extension
+  methods. Reads of extension properties (`order.IsBig`) get no call edge, as
+  with other property reads.
+
+### Changed
+
+- Upgraded the C# grammar (`tree-sitter-c-sharp`) from 0.23.5 to 0.24.0, which
+  parses C# 14 extension blocks. On code without them, components and call
+  edges are unchanged.
+
+### Fixed
+
+- Vue (`.vue`), Svelte (`.svelte`), Razor (`.razor`, `.cshtml`) and SQL
+  (`.sql`) files are now counted among a space's skipped files. They were
+  dropped without a count, so a Vue or Razor app could look fully indexed
+  when it was only partly indexed (#127).
+  
+### Added
+
 - Korean UI (`ko`) in the language switcher, and Korean as an output language
   for generated descriptions and the Space Overview.
 - The CDK deploy passes `CODEKB_GIT_CREDENTIALS_PROVIDERS` and
   `CODEKB_ALLOWED_GIT_HOSTS` from the deploy shell to the service, so a CDK
   deployment can enable providers other than GitHub.
   `CODEKB_ALLOWED_GIT_HOSTS` replaces the stage profile's Git host allowlist.
+- `CODEKB_BUSINESS_RELEVANCE_ENABLED` (default `true`) turns off business
+  relevance for the whole deployment. When `false`, the "Omit low business
+  relevance" option on Create space is greyed out with a tooltip saying it's
+  disabled on this instance, the API refuses to create a space with it (HTTP
+  403), spaces that already have it are refreshed without scoring so every
+  changed function is described, and the startup check skips the business
+  context model.
+
+- `CODEKB_AGENT_HOPPER_ENABLED` (default `true`) turns off Agent Hopper, the
+  web chat, for the whole deployment, in both chat and impact analysis modes.
+  When `false`, Agent Hopper is greyed out in the navigation and on its page,
+  with a tooltip saying it's disabled on this instance, the chat endpoints
+  return HTTP 403, and the startup check skips the chat model. MCP tools and
+  Space Overview generation are unaffected.
+### Fixed
+
+- Kotlin locals declared inside a property's value, such as a lambda
+  (`val onPay = { val fee = ... }`), a `by lazy { }` block or a getter, were
+  indexed as members of the class. One with the same name as a real member,
+  or as another local, shared its id and replaced it, so the member lost its
+  source, calls and description. They are no longer indexed. Functions of an
+  anonymous object assigned to a property are still indexed. V2 spaces only.
+- Spaces that don't score business relevance (created without
+  `omit_low_business_relevance`) reported every function and method as tier
+  `low` with score 0 in the space statistics, in component details from the
+  MCP tools and REST API, and in vector metadata, as if no function mattered.
+  An unscored component now has no relevance tier or score, and the statistics
+  report no tiers. Spaces that score relevance are unchanged. Re-index a space
+  to clear tiers stored by earlier releases.
+- Summarization and first indexing log their figures as structured attributes,
+  so a log backend can filter and add them up, as refresh already does:
+  - `summarize.call`, per description call: `space_id`, `label`, `llm_s`,
+    `input_chars`, `input_tokens`, `output_tokens`, `descriptions`, `outcome`.
+  - `summarize.end`, per run: `space_id`, `duration_s`, `llm_calls`,
+    `indexed`, `cached`, `skipped_low_business_relevance`, `coverage`,
+    `input_tokens`, `output_tokens`, `total_tokens`, and `stopped_early` when
+    the run stopped early.
+  - `analyze.step`, per first-indexing step (`analyze_directory`,
+    `build_call_graph`, `business_context`, `business_relevance`,
+    `export_knowledge_base`): `space_id`, `step`, `duration_s`, plus the
+    step's counts or tokens.
+
+  The attribute `event` names each record. Message text is unchanged.
+- C# calls on a parameter typed with a class name (`void Ship(Order order)`)
+  or on a local declared with `var x = new Order()` had no call-graph edge,
+  because the receiver's type was not recognized. Both now resolve to the
+  receiver type's method, so these calls and their callers appear in the call
+  graph.
+- A C# call on a receiver whose type name is declared by more than one type
+  in the space (for example `Billing.Order` and `Shipping.Order`) was linked
+  to whichever class was indexed first. Such a receiver is now left untyped
+  and its call gets no edge, because the type can't be told apart without
+  namespace resolution.
+- C# extension-method calls were linked by method name alone to the first
+  extension method indexed with that name, so when several shared a name (one
+  `ToDto()` per type, or overloads in one static class), calls went to the
+  wrong one and the others showed no callers. A call is now matched to the
+  extension method whose `this` parameter has the receiver's type. A call on a
+  type that no extension method with that name can accept, such as
+  `List<int>.Add` when the only `Add` extension is for a repository class, gets
+  no edge.
+
+  Known limit: when the receiver's type is unknown (for example an injected
+  field, a method result or a chained call) and several extension methods share
+  the name, the call is still linked to the first one indexed, which can be
+  wrong. This is deliberate: most C# receivers are still untyped, and adding no
+  edge would drop more correct edges than wrong ones. An extension method whose
+  `this` type is an interface, a generic parameter or a base class still links
+  when there is no exact match, because inheritance isn't tracked.
 
 ## [1.2.0] - 2026-12-01
 
