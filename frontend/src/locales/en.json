@@ -12,6 +12,11 @@
     "settings": "Settings",
     "userGuide": "User Guide",
     "language": "Language",
+    "theme": "Theme",
+    "themeAriaLabel": "Color theme",
+    "themeSystem": "System default",
+    "themeLight": "Light",
+    "themeDark": "Dark",
     "appTitle": "CodeKB",
     "logoAlt": "CodeKB",
     "user": "User"

@@ -202,7 +202,7 @@ export default function Hyperspaces() {
                     <Badge color="grey">{t("hyperspaces.badgeNoAccess")}</Badge>
                   )}
                 </SpaceBetween>
-                <div style={{ fontSize: 11, color: "#687078", marginTop: 2 }}>{item.hyperspace_id}</div>
+                <div style={{ fontSize: 11, color: "var(--kb-text-secondary)", marginTop: 2 }}>{item.hyperspace_id}</div>
               </div>
             ),
             sortingField: "name",

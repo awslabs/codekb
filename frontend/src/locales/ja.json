@@ -12,6 +12,11 @@
     "settings": "設定",
     "userGuide": "ユーザーガイド",
     "language": "言語",
+    "theme": "テーマ",
+    "themeAriaLabel": "カラーテーマ",
+    "themeSystem": "システムのデフォルト",
+    "themeLight": "ライト",
+    "themeDark": "ダーク",
     "appTitle": "CodeKB",
     "logoAlt": "CodeKB",
     "user": "ユーザー"

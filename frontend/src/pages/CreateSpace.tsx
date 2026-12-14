@@ -72,7 +72,7 @@ function InfoTooltip({ content }: { content: React.ReactNode }) {
       triggerType="custom"
       content={content}
     >
-      <span style={{ cursor: "help", color: "#5f6b7a" }} aria-label={t("common.moreInformation")}>
+      <span style={{ cursor: "help", color: "var(--kb-text-secondary)" }} aria-label={t("common.moreInformation")}>
         <Icon name="status-info" size="small" />
       </span>
     </Popover>

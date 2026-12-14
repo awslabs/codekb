@@ -12,6 +12,11 @@
     "settings": "설정",
     "userGuide": "사용자 가이드",
     "language": "언어",
+    "theme": "테마",
+    "themeAriaLabel": "색상 테마",
+    "themeSystem": "시스템 기본값",
+    "themeLight": "라이트",
+    "themeDark": "다크",
     "appTitle": "CodeKB",
     "logoAlt": "CodeKB",
     "user": "사용자"

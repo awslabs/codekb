@@ -13,6 +13,15 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Added
+
+- **Dark mode.** A "Theme" menu in the top navigation, next to the language
+  switcher, switches the web app between System default, Light and Dark. The
+  choice is remembered in the browser; System default follows the operating
+  system and changes with it. The charts, Mermaid diagrams, language pills, cards
+  on the User Guide page and markdown now follow the mode too. Nothing to
+  configure.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
