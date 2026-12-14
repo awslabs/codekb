@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import mermaid from "mermaid";
+import { useIsDark } from "../hooks/useColorMode";
 
 // Diagram source is untrusted: it comes from analyzed repository content and from
 // LLM output that can echo repository content back. "strict" is required here —
@@ -13,38 +14,73 @@ import mermaid from "mermaid";
 // which strips <foreignObject> (mermaid issue #5904). That left node boxes laid
 // out correctly but with no visible label text. Rendering labels as native SVG
 // <text> avoids the stripped-foreignObject problem while keeping strict sanitize.
-mermaid.initialize({
-  startOnLoad: false,
-  theme: "base",
-  securityLevel: "strict",
-  htmlLabels: false,
-  flowchart: { htmlLabels: false },
-  themeVariables: {
-    background: "#ffffff",
-    primaryColor: "#e8eaf6",
-    primaryTextColor: "#1a1a2e",
-    primaryBorderColor: "#5c6bc0",
-    lineColor: "#37474f",
-    secondaryColor: "#f3e5f5",
-    tertiaryColor: "#e0f2f1",
-    noteBkgColor: "#fff9c4",
-    noteTextColor: "#1a1a2e",
-    noteBorderColor: "#f9a825",
-    actorBorder: "#5c6bc0",
-    actorBkg: "#e8eaf6",
-    actorTextColor: "#1a1a2e",
-    actorLineColor: "#37474f",
-    signalColor: "#37474f",
-    signalTextColor: "#1a1a2e",
-    labelBoxBkgColor: "#e8eaf6",
-    labelBoxBorderColor: "#5c6bc0",
-    labelTextColor: "#1a1a2e",
-    loopTextColor: "#1a1a2e",
-    activationBorderColor: "#5c6bc0",
-    activationBkgColor: "#e8eaf6",
-    sequenceNumberColor: "#ffffff",
-  },
-});
+const LIGHT_THEME_VARIABLES = {
+  background: "#ffffff",
+  primaryColor: "#e8eaf6",
+  primaryTextColor: "#1a1a2e",
+  primaryBorderColor: "#5c6bc0",
+  lineColor: "#37474f",
+  secondaryColor: "#f3e5f5",
+  tertiaryColor: "#e0f2f1",
+  noteBkgColor: "#fff9c4",
+  noteTextColor: "#1a1a2e",
+  noteBorderColor: "#f9a825",
+  actorBorder: "#5c6bc0",
+  actorBkg: "#e8eaf6",
+  actorTextColor: "#1a1a2e",
+  actorLineColor: "#37474f",
+  signalColor: "#37474f",
+  signalTextColor: "#1a1a2e",
+  labelBoxBkgColor: "#e8eaf6",
+  labelBoxBorderColor: "#5c6bc0",
+  labelTextColor: "#1a1a2e",
+  loopTextColor: "#1a1a2e",
+  activationBorderColor: "#5c6bc0",
+  activationBkgColor: "#e8eaf6",
+  sequenceNumberColor: "#ffffff",
+};
+
+const DARK_THEME_VARIABLES = {
+  background: "transparent",
+  primaryColor: "#26324a",
+  primaryTextColor: "#e6e9f0",
+  primaryBorderColor: "#8c9bff",
+  lineColor: "#9aa7b5",
+  secondaryColor: "#2d2640",
+  tertiaryColor: "#1f3330",
+  noteBkgColor: "#4a4320",
+  noteTextColor: "#f3efd0",
+  noteBorderColor: "#c9a227",
+  actorBorder: "#8c9bff",
+  actorBkg: "#26324a",
+  actorTextColor: "#e6e9f0",
+  actorLineColor: "#9aa7b5",
+  signalColor: "#9aa7b5",
+  signalTextColor: "#e6e9f0",
+  labelBoxBkgColor: "#26324a",
+  labelBoxBorderColor: "#8c9bff",
+  labelTextColor: "#e6e9f0",
+  loopTextColor: "#e6e9f0",
+  activationBorderColor: "#8c9bff",
+  activationBkgColor: "#26324a",
+  sequenceNumberColor: "#0f1b2a",
+};
+
+let configuredForDark: boolean | null = null;
+
+// Mermaid keeps its theme in global state, so set it for the mode about to render.
+function configureMermaid(dark: boolean): void {
+  if (configuredForDark === dark) return;
+  configuredForDark = dark;
+  mermaid.initialize({
+    startOnLoad: false,
+    theme: "base",
+    securityLevel: "strict",
+    htmlLabels: false,
+    flowchart: { htmlLabels: false },
+    themeVariables: dark ? DARK_THEME_VARIABLES : LIGHT_THEME_VARIABLES,
+  });
+}
 
 let mermaidCounter = 0;
 
@@ -101,11 +137,13 @@ export default function MermaidBlock({ chart }: { chart: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [svg, setSvg] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+  const isDark = useIsDark();
 
   useEffect(() => {
     const source = chart.trim();
     if (!source) return;
     let cancelled = false;
+    configureMermaid(isDark);
 
     const run = async () => {
       // First attempt: render as-authored so already-valid diagrams are untouched.
@@ -134,11 +172,11 @@ export default function MermaidBlock({ chart }: { chart: string }) {
 
     run();
     return () => { cancelled = true; };
-  }, [chart]);
+  }, [chart, isDark]);
 
   if (error) {
     return (
-      <pre style={{ background: "#fdf0f0", padding: "12px", borderRadius: "8px", fontSize: "13px", overflowX: "auto" }}>
+      <pre style={{ background: "var(--kb-error-bg)", padding: "12px", borderRadius: "8px", fontSize: "13px", overflowX: "auto" }}>
         <code>{chart}</code>
       </pre>
     );
@@ -151,10 +189,10 @@ export default function MermaidBlock({ chart }: { chart: string }) {
         textAlign: "center",
         margin: "16px 0",
         overflowX: "auto",
-        background: "#ffffff",
+        background: "var(--kb-surface)",
         borderRadius: "8px",
         padding: "16px",
-        border: "1px solid #e0e0e0",
+        border: isDark ? "1px solid var(--kb-border)" : "1px solid #e0e0e0",
       }}
       // Safe only because securityLevel is "strict" above — mermaid returns
       // DOMPurify-sanitized SVG. Re-check this sink if that config changes.

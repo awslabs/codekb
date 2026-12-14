@@ -10,32 +10,35 @@ import Badge from "@cloudscape-design/components/badge";
 import ExpandableSection from "@cloudscape-design/components/expandable-section";
 import { SUPPORTED_LANGUAGES, languageColor } from "../components/LanguagePills";
 
-const FEATURE_THEMES: Record<string, { bg: string; accent: string; iconBg: string }> = {
-  search:       { bg: "#fafbff", accent: "#0972d3", iconBg: "#0972d30d" },
-  flow:         { bg: "#f8fcf9", accent: "#1d8102", iconBg: "#1d81020d" },
-  overview:     { bg: "#f7faff", accent: "#2f6fb0", iconBg: "#2f6fb00d" },
-  relevance:    { bg: "#fffaf4", accent: "#946200", iconBg: "#9462000d" },
-  refresh:      { bg: "#f5fbfb", accent: "#0d7d70", iconBg: "#0d7d700d" },
-  agent:        { bg: "#faf8ff", accent: "#7b61c4", iconBg: "#7b61c40d" },
-  spaces:       { bg: "#fffbf7", accent: "#b8860b", iconBg: "#b8860b0d" },
-  hyperspaces:  { bg: "#fef8f9", accent: "#c44a5b", iconBg: "#c44a5b0d" },
-  global:       { bg: "#f6f9ff", accent: "#3b5bdb", iconBg: "#3b5bdb0d" },
-  cost:         { bg: "#f9fbf7", accent: "#5c7a1e", iconBg: "#5c7a1e0d" },
-  mcp:          { bg: "#f7fcfb", accent: "#0d7d70", iconBg: "#0d7d700d" },
-  hyperspaceOverview: { bg: "#fef8f9", accent: "#c44a5b", iconBg: "#c44a5b0d" },
-  dashboard:    { bg: "#f6fafb", accent: "#2a7f8e", iconBg: "#2a7f8e0d" },
-  auth:         { bg: "#f7f9fc", accent: "#51607a", iconBg: "#51607a0d" },
-  repo:         { bg: "#fffaf3", accent: "#b7791f", iconBg: "#b7791f0d" },
-  settings:     { bg: "#f7f9fb", accent: "#5a7184", iconBg: "#5a71840d" },
+const FEATURE_THEMES: Record<string, { accent: string; iconBg: string }> = {
+  search:       { accent: "#0972d3", iconBg: "#0972d30d" },
+  flow:         { accent: "#1d8102", iconBg: "#1d81020d" },
+  overview:     { accent: "#2f6fb0", iconBg: "#2f6fb00d" },
+  relevance:    { accent: "#946200", iconBg: "#9462000d" },
+  refresh:      { accent: "#0d7d70", iconBg: "#0d7d700d" },
+  agent:        { accent: "#7b61c4", iconBg: "#7b61c40d" },
+  spaces:       { accent: "#b8860b", iconBg: "#b8860b0d" },
+  hyperspaces:  { accent: "#c44a5b", iconBg: "#c44a5b0d" },
+  global:       { accent: "#3b5bdb", iconBg: "#3b5bdb0d" },
+  cost:         { accent: "#5c7a1e", iconBg: "#5c7a1e0d" },
+  mcp:          { accent: "#0d7d70", iconBg: "#0d7d700d" },
+  hyperspaceOverview: { accent: "#c44a5b", iconBg: "#c44a5b0d" },
+  dashboard:    { accent: "#2a7f8e", iconBg: "#2a7f8e0d" },
+  auth:         { accent: "#51607a", iconBg: "#51607a0d" },
+  repo:         { accent: "#b7791f", iconBg: "#b7791f0d" },
+  settings:     { accent: "#5a7184", iconBg: "#5a71840d" },
 };
 
 function FeatureCard({ themeKey, icon, title, badge, children }: {
   themeKey: string; icon: string; title: string; badge?: React.ReactNode; children: React.ReactNode;
 }) {
   const theme = FEATURE_THEMES[themeKey] ?? FEATURE_THEMES.search;
+  // Accent-coloured text is lightened in dark mode so it stays readable on the dark card.
+  const accentText = `color-mix(in srgb, ${theme.accent}, white var(--kb-accent-lift))`;
   return (
     <div style={{
-      background: theme.bg, borderRadius: 12, padding: 20,
+      // A faint wash of the accent over the page surface, so it works in light and dark mode.
+      background: `color-mix(in srgb, ${theme.accent} 5%, var(--kb-surface))`, borderRadius: 12, padding: 20,
       border: `1px solid ${theme.accent}30`,
       transition: "box-shadow .15s ease",
     }}
@@ -45,13 +48,13 @@ function FeatureCard({ themeKey, icon, title, badge, children }: {
       <SpaceBetween size="s">
         <div style={{
           width: 40, height: 40, borderRadius: 10, backgroundColor: theme.iconBg,
-          display: "flex", alignItems: "center", justifyContent: "center", color: theme.accent,
+          display: "flex", alignItems: "center", justifyContent: "center", color: accentText,
         }}>
           <Icon name={icon as any} size="medium" />
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <Box variant="h3" color="text-body-secondary">
-            <span style={{ color: theme.accent }}>{title}</span>
+            <span style={{ color: accentText }}>{title}</span>
           </Box>
           {badge}
         </div>
@@ -102,7 +105,7 @@ function FlowStep({ step, children }: { step: number; children: React.ReactNode 
 function ConceptCard({ icon, title, children }: { icon: string; title: string; children: React.ReactNode }) {
   return (
     <div style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
-      <div style={{ color: "#0972d3", marginTop: 2 }}>
+      <div style={{ color: "var(--kb-link)", marginTop: 2 }}>
         <Icon name={icon as any} size="medium" />
       </div>
       <div>
@@ -120,7 +123,7 @@ function Figure({ src, alt, caption }: { src: string; alt: string; caption?: Rea
   return (
     <figure style={{ margin: 0 }}>
       <div style={{
-        background: "#ffffff", border: "1px solid #e9ebed", borderRadius: 12,
+        background: "var(--kb-surface)", border: "1px solid var(--kb-border)", borderRadius: 12,
         padding: 24, display: "flex", justifyContent: "center",
       }}>
         <img
@@ -155,7 +158,7 @@ function BenefitPill({ icon, text }: { icon: string; text: string }) {
     <div style={{
       display: "inline-flex", alignItems: "center", gap: 8,
       padding: "6px 14px", borderRadius: 999,
-      background: "#0972d30d", border: "1px solid #0972d322", color: "#0972d3",
+      background: "#0972d30d", border: "1px solid #0972d322", color: "var(--kb-link)",
     }}>
       <Icon name={icon as any} size="small" />
       <span style={{ fontSize: 13, fontWeight: 600 }}>{text}</span>
@@ -185,7 +188,7 @@ function ScoringGroup({ title, items }: { title: string; items: string[] }) {
   return (
     <div>
       <Box variant="h4">{title}</Box>
-      <ul style={{ marginTop: 8, paddingLeft: 20, color: "#5f6b7a", lineHeight: 1.6 }}>
+      <ul style={{ marginTop: 8, paddingLeft: 20, color: "var(--kb-text-secondary)", lineHeight: 1.6 }}>
         {items.map((item) => (
           <li key={item}>{item}</li>
         ))}
@@ -351,19 +354,19 @@ export default function Documentation() {
           </Box>
           <Box variant="h4">{t("documentation.mcp.configTitle")}</Box>
           <div style={{
-            backgroundColor: "#f4f4f4", borderRadius: 8, padding: 16,
-            fontFamily: "monospace", fontSize: 13, color: "#414d5c",
-            lineHeight: 1.7, border: "1px solid #e9ebed",
+            backgroundColor: "var(--kb-surface-subtle)", borderRadius: 8, padding: 16,
+            fontFamily: "monospace", fontSize: 13, color: "var(--kb-text-body)",
+            lineHeight: 1.7, border: "1px solid var(--kb-border)",
             whiteSpace: "pre", overflowX: "auto",
           }}>
-            <span style={{ color: "#687078" }}>{"{"}</span>{"\n"}
-            {"  "}<span style={{ color: "#0972d3" }}>"mcpServers"</span>: <span style={{ color: "#687078" }}>{"{"}</span>{"\n"}
-            {"    "}<span style={{ color: "#0972d3" }}>"aws-codekb"</span>: <span style={{ color: "#687078" }}>{"{"}</span>{"\n"}
-            {"      "}<span style={{ color: "#0972d3" }}>"type"</span>: <span style={{ color: "#1d8102" }}>"http"</span>,{"\n"}
-            {"      "}<span style={{ color: "#0972d3" }}>"url"</span>: <span style={{ color: "#1d8102" }}>"https://&lt;your-domain&gt;/mcp/mcp"</span>{"\n"}
-            {"    "}<span style={{ color: "#687078" }}>{"}"}</span>{"\n"}
-            {"  "}<span style={{ color: "#687078" }}>{"}"}</span>{"\n"}
-            <span style={{ color: "#687078" }}>{"}"}</span>
+            <span style={{ color: "var(--kb-text-secondary)" }}>{"{"}</span>{"\n"}
+            {"  "}<span style={{ color: "var(--kb-link)" }}>"mcpServers"</span>: <span style={{ color: "var(--kb-text-secondary)" }}>{"{"}</span>{"\n"}
+            {"    "}<span style={{ color: "var(--kb-link)" }}>"aws-codekb"</span>: <span style={{ color: "var(--kb-text-secondary)" }}>{"{"}</span>{"\n"}
+            {"      "}<span style={{ color: "var(--kb-link)" }}>"type"</span>: <span style={{ color: "var(--kb-success)" }}>"http"</span>,{"\n"}
+            {"      "}<span style={{ color: "var(--kb-link)" }}>"url"</span>: <span style={{ color: "var(--kb-success)" }}>"https://&lt;your-domain&gt;/mcp/mcp"</span>{"\n"}
+            {"    "}<span style={{ color: "var(--kb-text-secondary)" }}>{"}"}</span>{"\n"}
+            {"  "}<span style={{ color: "var(--kb-text-secondary)" }}>{"}"}</span>{"\n"}
+            <span style={{ color: "var(--kb-text-secondary)" }}>{"}"}</span>
           </div>
           <Box variant="p" color="text-body-secondary">
             {t("documentation.mcp.configNotePrefix")}<code>&lt;your-domain&gt;</code>{t("documentation.mcp.configNoteSuffix")}
@@ -380,8 +383,8 @@ export default function Documentation() {
               "get_hyperspace_details", "get_component_from_description",
             ].map((tool) => (
               <code key={tool} style={{
-                background: "#f4f4f4", border: "1px solid #e9ebed", borderRadius: 6,
-                padding: "2px 8px", fontSize: 12, color: "#414d5c",
+                background: "var(--kb-surface-subtle)", border: "1px solid var(--kb-border)", borderRadius: 6,
+                padding: "2px 8px", fontSize: 12, color: "var(--kb-text-body)",
               }}>{tool}</code>
             ))}
           </div>

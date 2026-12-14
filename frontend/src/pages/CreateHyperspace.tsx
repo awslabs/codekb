@@ -120,7 +120,7 @@ export default function CreateHyperspace() {
   const nameCell = (s: SpaceSummary) => (
     <div>
       <Box fontWeight="bold">{s.space_name || s.space_id}</Box>
-      <div style={{ fontSize: 11, color: "#687078", marginTop: 2 }}>{s.space_id}</div>
+      <div style={{ fontSize: 11, color: "var(--kb-text-secondary)", marginTop: 2 }}>{s.space_id}</div>
     </div>
   );
   const langCell = (s: SpaceSummary) =>

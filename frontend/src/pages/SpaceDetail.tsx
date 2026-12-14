@@ -1259,11 +1259,11 @@ export default function SpaceDetail() {
                         padding: "12px 8px",
                         borderRadius: "8px",
                         border: isActive
-                          ? "2px solid var(--color-border-control-focus, #0972d3)"
-                          : "1px solid var(--color-border-divider-default, #e9ebed)",
+                          ? "2px solid var(--kb-focus)"
+                          : "1px solid var(--kb-border)",
                         background: isActive
-                          ? "var(--color-background-layout-toggle-selected-default, #e9f3ff)"
-                          : "var(--color-background-container-content, #f4f4f4)",
+                          ? "var(--kb-selected-bg)"
+                          : "var(--kb-surface-subtle)",
                         textAlign: "center",
                         transition: "all 0.15s ease",
                         boxShadow: isActive ? "0 2px 8px rgba(9,114,211,0.15)" : "0 1px 4px rgba(0,0,0,0.06)",
@@ -1271,13 +1271,13 @@ export default function SpaceDetail() {
                       onMouseEnter={(e) => {
                         if (!isActive) {
                           e.currentTarget.style.boxShadow = "0 3px 10px rgba(0,0,0,0.12)";
-                          e.currentTarget.style.borderColor = "var(--color-border-control-focus, #0972d3)";
+                          e.currentTarget.style.borderColor = "var(--kb-focus)";
                         }
                       }}
                       onMouseLeave={(e) => {
                         if (!isActive) {
                           e.currentTarget.style.boxShadow = "0 1px 4px rgba(0,0,0,0.06)";
-                          e.currentTarget.style.borderColor = "var(--color-border-divider-default, #e9ebed)";
+                          e.currentTarget.style.borderColor = "var(--kb-border)";
                         }
                       }}
                     >

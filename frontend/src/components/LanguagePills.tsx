@@ -79,7 +79,8 @@ export default function LanguagePills({
               fontSize: 12,
               fontWeight: 600,
               backgroundColor: `${color}18`,
-              color,
+              // Lightened in dark mode so the darker brand colours (Ruby, C) stay readable.
+              color: `color-mix(in srgb, ${color}, white var(--kb-accent-lift))`,
               border: `1px solid ${color}40`,
             }}
           >

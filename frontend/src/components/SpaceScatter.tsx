@@ -8,6 +8,7 @@ import Button from "@cloudscape-design/components/button";
 import Select from "@cloudscape-design/components/select";
 import FormField from "@cloudscape-design/components/form-field";
 import { SpaceSummary } from "../api/client";
+import { useIsDark } from "../hooks/useColorMode";
 
 // ── Colors ─────────────────────────────────────────────────────────────
 // Bright, high-saturation qualitative palette with wide hue spacing. Assigned by
@@ -110,6 +111,7 @@ interface SpaceScatterProps {
 }
 
 export default function SpaceScatter({ spaces }: SpaceScatterProps) {
+  const isDark = useIsDark();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -248,14 +250,14 @@ export default function SpaceScatter({ spaces }: SpaceScatterProps) {
         <AxisSelect label={t("components.yAxis")} value={yId} onChange={setYId} options={metrics} />
         <div style={{ flex: 1 }} />
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span style={{ fontSize: 12, color: "#5f6b7a" }}>{t("components.scatterSummary", { count: rows.length.toLocaleString() })}</span>
+          <span style={{ fontSize: 12, color: "var(--kb-text-secondary)" }}>{t("components.scatterSummary", { count: rows.length.toLocaleString() })}</span>
           <Button iconName="zoom-to-fit" onClick={resetZoom}>{t("components.reset")}</Button>
         </div>
       </div>
 
       <div
         ref={containerRef}
-        style={{ position: "relative", background: "#ffffff", borderRadius: 16, border: "1px solid #d5dbdb", overflow: "hidden" }}
+        style={{ position: "relative", background: "var(--kb-surface)", borderRadius: 16, border: "1px solid var(--kb-border)", overflow: "hidden" }}
       >
         <svg
           ref={svgRef}
@@ -273,7 +275,7 @@ export default function SpaceScatter({ spaces }: SpaceScatterProps) {
 
           {xticks.map((t) => (
             <g key={`x${t.tv}`}>
-              <line x1={zx(t.tv)} y1={plotY} x2={zx(t.tv)} y2={plotY + plotH} stroke="#eef1f6" strokeWidth={1} />
+              <line x1={zx(t.tv)} y1={plotY} x2={zx(t.tv)} y2={plotY + plotH} stroke={isDark ? "#2a3441" : "#eef1f6"} strokeWidth={1} />
               <text x={zx(t.tv)} y={plotY + plotH + 16} textAnchor="middle" fontSize={10} fill="#8b97a7" fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
                 {t.label}
               </text>
@@ -281,18 +283,18 @@ export default function SpaceScatter({ spaces }: SpaceScatterProps) {
           ))}
           {yticks.map((t) => (
             <g key={`y${t.tv}`}>
-              <line x1={plotX} y1={zy(t.tv)} x2={plotX + plotW} y2={zy(t.tv)} stroke="#eef1f6" strokeWidth={1} />
+              <line x1={plotX} y1={zy(t.tv)} x2={plotX + plotW} y2={zy(t.tv)} stroke={isDark ? "#2a3441" : "#eef1f6"} strokeWidth={1} />
               <text x={plotX - 8} y={zy(t.tv) + 3} textAnchor="end" fontSize={10} fill="#8b97a7" fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
                 {t.label}
               </text>
             </g>
           ))}
 
-          <text x={plotX + plotW / 2} y={H - 6} textAnchor="middle" fontSize={16} fontWeight={700} fill="#16202b" fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+          <text x={plotX + plotW / 2} y={H - 6} textAnchor="middle" fontSize={16} fontWeight={700} fill={isDark ? "#e9ebed" : "#16202b"} fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
             {xMetric.label}
             {xMetric.scale === "log" && <tspan fontSize={12} fontWeight={400} fill="#8b97a7"> {t("components.logScale")}</tspan>}
           </text>
-          <text transform={`translate(18, ${plotY + plotH / 2}) rotate(-90)`} textAnchor="middle" fontSize={16} fontWeight={700} fill="#16202b" fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+          <text transform={`translate(18, ${plotY + plotH / 2}) rotate(-90)`} textAnchor="middle" fontSize={16} fontWeight={700} fill={isDark ? "#e9ebed" : "#16202b"} fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
             {yMetric.label}
             {yMetric.scale === "log" && <tspan fontSize={12} fontWeight={400} fill="#8b97a7"> {t("components.logScale")}</tspan>}
           </text>
@@ -310,7 +312,7 @@ export default function SpaceScatter({ spaces }: SpaceScatterProps) {
                     cy={yScale(toPlot(yMetric.get(r), yMetric.scale)) + jy * JITTER}
                     r={hoverId === r.id ? base * 1.8 : base}
                     fill={colorOf(r)}
-                    stroke="#ffffff"
+                    stroke={isDark ? "#161d26" : "#ffffff"}
                     strokeWidth={0.6 / transform.k}
                     opacity={active ? 0.9 : 0.22}
                     style={{ cursor: "pointer" }}
@@ -331,13 +333,13 @@ export default function SpaceScatter({ spaces }: SpaceScatterProps) {
         <div
           style={{
             position: "absolute", left: 72, top: 14,
-            background: "rgba(255,255,255,0.85)", backdropFilter: "blur(4px)",
-            border: "1px solid #e4e8ee", borderRadius: 8, padding: "8px 10px",
+            background: isDark ? "rgba(22,29,38,0.85)" : "rgba(255,255,255,0.85)", backdropFilter: "blur(4px)",
+            border: "1px solid var(--kb-border)", borderRadius: 8, padding: "8px 10px",
             fontSize: 11, fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-            color: "#334155", maxWidth: 180,
+            color: "var(--kb-text-body)", maxWidth: 180,
           }}
         >
-          <div style={{ fontWeight: 600, marginBottom: 4, color: "#5f6b7a" }}>{t("components.primaryLanguage")}</div>
+          <div style={{ fontWeight: 600, marginBottom: 4, color: "var(--kb-text-secondary)" }}>{t("components.primaryLanguage")}</div>
           {legend.map((d) => (
             <div key={d.key} style={{ display: "flex", alignItems: "center", gap: 6, lineHeight: "16px" }}>
               <span style={{ width: 9, height: 9, borderRadius: 9, background: d.color, flexShrink: 0 }} />
@@ -362,7 +364,7 @@ export default function SpaceScatter({ spaces }: SpaceScatterProps) {
         )}
       </div>
 
-      <div style={{ marginTop: 8, fontSize: 12, color: "#5f6b7a", fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" }}>
+      <div style={{ marginTop: 8, fontSize: 12, color: "var(--kb-text-secondary)", fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" }}>
         Each dot is a space. Pick any pair of metrics for the axes. Click a space to open it.
       </div>
     </div>

@@ -37,21 +37,21 @@
 .agent-markdown strong { font-weight: 600; }
 
 .agent-markdown blockquote {
-  border-left: 4px solid var(--color-border-divider-default, #e9ebed);
+  border-left: 4px solid var(--kb-border);
   margin: 12px 0;
   padding: 4px 16px;
-  color: var(--color-text-body-secondary, #5f6b7a);
+  color: var(--kb-text-secondary);
 }
 
 .agent-markdown code {
-  background: var(--color-background-layout-toggle-active, #f2f3f3);
+  background: var(--kb-surface-subtle);
   padding: 1px 6px;
   border-radius: 4px;
   font-size: 13px;
 }
 
 .agent-markdown pre {
-  background: var(--color-background-code-editor-pane-item-hover, #0f1b2a);
+  background: #0f1b2a;
   color: #d1d5db;
   padding: 12px 14px;
   border-radius: 8px;
@@ -77,18 +77,18 @@
 
 .agent-markdown th,
 .agent-markdown td {
-  border: 1px solid var(--color-border-divider-default, #e9ebed);
+  border: 1px solid var(--kb-border);
   padding: 6px 12px;
   text-align: left;
 }
 
 .agent-markdown th {
-  background: var(--color-background-layout-toggle-active, #f2f3f3);
+  background: var(--kb-surface-subtle);
   font-weight: 600;
 }
 
 .agent-markdown tr:nth-child(even) {
-  background: var(--color-background-container-content, #fafafa);
+  background: var(--kb-surface);
 }
 
 /* ──────────────────────────────────────────────────────────────────────
@@ -97,20 +97,20 @@
 
 .tool-step {
   padding: 4px 0;
-  border-bottom: 1px solid var(--color-border-divider-secondary, #eaecef);
+  border-bottom: 1px solid var(--kb-border-subtle);
 }
 .tool-step:last-child { border-bottom: none; }
 .tool-step__index {
   font-size: 11px;
-  color: var(--color-text-body-secondary, #5f6b7a);
+  color: var(--kb-text-secondary);
   min-width: 18px;
   text-align: right;
 }
 .tool-step__code {
   margin: 2px 0 0 0;
   padding: 8px 10px;
-  background: var(--color-background-code-editor-pane-item-hover, #f4f4f4);
-  border: 1px solid var(--color-border-divider-default, #e9ebed);
+  background: var(--kb-surface-subtle);
+  border: 1px solid var(--kb-border);
   border-radius: 4px;
   font-size: 12px;
   line-height: 1.45;
@@ -118,14 +118,14 @@
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
-  color: var(--color-text-body-default, #333);
+  color: var(--kb-text-body);
   font-family:
     "Amazon Ember Mono", "SFMono-Regular", "Consolas", "Liberation Mono",
     Menlo, monospace;
 }
 .tool-step__code--error {
-  background: var(--color-background-status-error, #fdf3f1);
-  border-color: var(--color-border-status-error, #f0c2bb);
+  background: var(--kb-error-bg);
+  border-color: var(--kb-error-border);
 }
 
 /* ──────────────────────────────────────────────────────────────────────
@@ -162,7 +162,7 @@
    ────────────────────────────────────────────────────────────────────── */
 
 .source-viewer {
-  border: 1px solid var(--color-border-divider-default, #30363d);
+  border: 1px solid #30363d;
   border-radius: 8px;
   overflow: hidden;
   background: #0f1b2a;
@@ -215,8 +215,8 @@
   white-space: pre-wrap;
   font-size: 13px;
   line-height: 1.5;
-  color: var(--color-text-body-secondary, #5f6b7a);
-  border-left: 3px solid var(--color-border-divider-default, #e9ebed);
+  color: var(--kb-text-secondary);
+  border-left: 3px solid var(--kb-border);
   padding: 4px 0 4px 12px;
   max-height: 320px;
   overflow: auto;

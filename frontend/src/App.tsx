@@ -19,6 +19,8 @@ import HyperspaceDetail from "./pages/HyperspaceDetail";
 import CreateHyperspace from "./pages/CreateHyperspace";
 import Documentation from "./pages/Documentation";
 import { buildLanguageSwitcherUtility } from "./components/LanguageSwitcher";
+import { buildThemeUtility } from "./components/ThemeSwitcher";
+import { useColorModePreference } from "./hooks/useColorMode";
 import DisabledTooltip from "./components/DisabledTooltip";
 import { api } from "./api/client";
 import {
@@ -71,7 +73,7 @@ function AuthCallback() {
     return (
       <div style={{ padding: 40 }}>
         <h2>{t("auth.signInFailed")}</h2>
-        <p style={{ color: "#d13212" }}>{error}</p>
+        <p style={{ color: "var(--kb-error)" }}>{error}</p>
         <p style={{ marginTop: 16 }}>
           <button onClick={() => { sessionStorage.removeItem("auth_error"); login(); }}>
             {t("auth.tryAgain")}
@@ -129,6 +131,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
 
 function Shell() {
   const { t, i18n } = useTranslation();
+  const colorPreference = useColorModePreference();
   const navigate = useNavigate();
   const location = useLocation();
   const [user, setUser] = useState(getUser());
@@ -162,7 +165,11 @@ function Shell() {
       }
     : { type: "button" as const, text: "", iconName: "user-profile" as const };
 
-  const utilities = [buildLanguageSwitcherUtility(t, i18n), userUtility];
+  const utilities = [
+    buildLanguageSwitcherUtility(t, i18n),
+    buildThemeUtility(t, colorPreference),
+    userUtility,
+  ];
 
   // Tiny branded logo as inline SVG data URI (sparkle icon matching gen-ai)
   const logoSvg = `data:image/svg+xml,${encodeURIComponent(

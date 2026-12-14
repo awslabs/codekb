@@ -429,7 +429,7 @@ export default function SpaceList() {
                   <Link onFollow={(e) => { e.preventDefault(); navigate(`/spaces/${item.space_id}`); }}>
                     {displayName}
                   </Link>
-                  <div style={{ fontSize: 11, color: "#687078", marginTop: 2 }}>{item.space_id}</div>
+                  <div style={{ fontSize: 11, color: "var(--kb-text-secondary)", marginTop: 2 }}>{item.space_id}</div>
                 </div>
               );
             },
