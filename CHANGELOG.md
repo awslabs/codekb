@@ -111,6 +111,14 @@ infrastructure together.
   `this` type is an interface, a generic parameter or a base class still links
   when there is no exact match, because inheritance isn't tracked.
 
+### Fixed
+
+- Several threads that need the same space at once (for example concurrent
+  `get_space` or `get_analysis_status` calls while a space is not yet in memory)
+  now load it once instead of each reading and building it from storage. This
+  cuts duplicate load time and peak memory, and different spaces still load in
+  parallel.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
