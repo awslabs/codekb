@@ -110,6 +110,13 @@ infrastructure together.
   `this` type is an interface, a generic parameter or a base class still links
   when there is no exact match, because inheritance isn't tracked.
 
+### Changed
+
+- Components without documentation now have an empty `business_behavior.description`
+  instead of a generated sentence such as "A function that provides functionality",
+  so MCP tools no longer show it as the component's purpose. Re-analyse a space to
+  clear descriptions already stored.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
