@@ -46,7 +46,9 @@ class GoParser(BaseLanguageParser):
         components: List[Component] = []
         source_lines = source_code.decode("utf-8").split("\n")
 
-        def extract_from_node(node: Any, parent_component: Optional[str] = None) -> None:
+        def extract_from_node(
+            node: Any, parent_component: Optional[str] = None, in_function: bool = False
+        ) -> None:
             # Functions
             if node.type == "function_declaration":
                 component = self._extract_function_component(
@@ -77,16 +79,21 @@ class GoParser(BaseLanguageParser):
                 )
                 components.extend(extracted)
 
-            # Variables
-            elif node.type == "var_declaration":
+            # Variables (package level only; locals are not components)
+            elif node.type == "var_declaration" and not in_function:
                 extracted = self._extract_var_components(
                     node, source_lines, file_path, parent_component
                 )
                 components.extend(extracted)
 
-            # Recurse into children
+            # Anything below a function, method or function literal is local scope
+            child_in_function = in_function or node.type in (
+                "function_declaration",
+                "method_declaration",
+                "func_literal",
+            )
             for child in node.children:
-                extract_from_node(child, parent_component)
+                extract_from_node(child, parent_component, child_in_function)
 
         extract_from_node(root_node)
         return components

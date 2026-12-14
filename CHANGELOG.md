@@ -110,6 +110,13 @@ infrastructure together.
   `this` type is an interface, a generic parameter or a base class still links
   when there is no exact match, because inheritance isn't tracked.
 
+### Fixed
+
+- Go indexing no longer emits function-local `var` declarations (including those
+  inside methods and closures) as `variable` components. Package-level `var`
+  declarations are still indexed. Re-analyze existing Go
+  projects to drop the stale local variable components from their indexes.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
@@ -148,6 +155,7 @@ infrastructure together.
   a round makes no progress. Packed call-graph context uses a compact JSON
   format. Replaces `summarization.max_input_chars`.
 - Raised the Bedrock output cap (`CODEKB_BEDROCK_MAX_TOKENS`) to 128000.
+
 
 ### Fixed
 
@@ -208,6 +216,7 @@ infrastructure together.
 - Authorization allow decisions log at DEBUG; denies stay at INFO.
 - Upgraded `aws-opentelemetry-distro` to 0.24.0.
 - Bumped frontend dependencies (vite, react-router, katex, mermaid).
+
 
 ### Fixed
 
