@@ -25,7 +25,9 @@ for Bedrock cost drivers.
 - Node.js 22 or later and npm, the AWS CLI, and a running Docker (or finch, with
   `export CDK_DOCKER=finch`). The image is built on your machine.
 - Bedrock access in `CODEKB_BEDROCK_REGION` (default `us-east-1`) to the model you
-  deploy with (default Claude Opus 4.6) and to Titan Text Embeddings V2.
+  deploy with (default Claude Opus 4.6) and to Titan Text Embeddings V2. A model
+  other than Claude also needs its foundation-model ARN in the Bedrock allow
+  statement in `infra/cdk/src/stacks/service-stack.ts`.
 - Credentials for the target account, for example `export AWS_PROFILE=<profile>`.
   Confirm the account and role with `aws sts get-caller-identity` before deploying.
 - A one-time CDK bootstrap in your deploy region and in `us-east-1`, where the WAF

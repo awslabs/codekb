@@ -25,8 +25,9 @@
 - Check that `CodeKBAccessPolicy` is attached to the identity CodeKB runs as.
 - Check that the model is enabled in `CODEKB_BEDROCK_REGION` and that its prefix
   (`us.`, `eu.`, `apac.`) matches that region.
-- The Qwen response path is experimental and needs the model ARN added to the
-  policy.
+- A model other than Claude needs its foundation-model ARN (and its
+  inference-profile ARN, if you call it through one) added to the policy's
+  allow statement, and `CODEKB_BEDROCK_MAX_TOKENS` lowered to its output limit.
 
 **Analysis is slow, or `ThrottlingException` appears in the logs**
 - Summarization makes many Bedrock calls at once. If Bedrock throttles, lower

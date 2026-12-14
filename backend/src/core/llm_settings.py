@@ -1,10 +1,9 @@
 """Per-workload LLM settings: model, output cap, thinking and effort.
 
 Each text-generation call site resolves its settings once with
-:func:`resolve` for its :class:`Workload`, then builds its request fields with
-:func:`anthropic_request_fields`. The mapping from settings to the provider API
-lives here only, so an API change (a new thinking type, the Converse API)
-touches one module.
+:func:`resolve` for its :class:`Workload`, then builds its Converse request with
+:func:`converse_kwargs`. The mapping from settings to the provider API lives
+here only, so an API change (a new thinking type) touches one module.
 
 Resolution, per field, first non-empty value wins:
 
@@ -248,10 +247,10 @@ def resolve(workload: Workload) -> LlmSettings:
 
 
 def anthropic_request_fields(settings: LlmSettings) -> Dict[str, Any]:
-    """``max_tokens``, ``thinking`` and ``output_config`` for an Anthropic Messages body.
+    """``max_tokens``, ``thinking`` and ``output_config`` in Anthropic's spelling.
 
     With thinking left to the model and no effort, this is just ``max_tokens``,
-    so request bodies are unchanged from before these settings existed.
+    so a request carries nothing model-specific.
     """
     fields: Dict[str, Any] = {"max_tokens": settings.max_tokens}
     if settings.thinking != MODEL_DEFAULT:
@@ -278,7 +277,7 @@ def strands_model_kwargs(settings: LlmSettings) -> Dict[str, Any]:
 
     Converse takes ``maxTokens`` in its inference config and the model-specific
     ``thinking`` and ``output_config`` in ``additionalModelRequestFields``, so
-    the same settings reach the model as on the InvokeModel path. Guardrail
+    the same settings reach the model as on the direct Converse calls. Guardrail
     kwargs are added by the caller.
     """
     from botocore.config import Config
@@ -296,6 +295,30 @@ def strands_model_kwargs(settings: LlmSettings) -> Dict[str, Any]:
     }
     if fields:
         kwargs["additional_request_fields"] = fields
+    return kwargs
+
+
+def converse_kwargs(settings: LlmSettings, prompt: str) -> Dict[str, Any]:
+    """Keyword arguments for a boto3 ``converse`` call sending ``prompt`` as one user message.
+
+    Converse takes one request shape for every model family, so changing the model
+    id is enough. ``thinking`` and ``output_config`` are sent only when set, so
+    other families get a request without them. Carries the guardrail: the deploy's
+    IAM denies generation without it.
+    """
+    from .bedrock_guardrail import GuardrailTarget, get_guardrail_kwargs  # lazy: imports config
+
+    fields = anthropic_request_fields(settings)
+    kwargs: Dict[str, Any] = {
+        "modelId": settings.model_id,
+        "messages": [{"role": "user", "content": [{"text": prompt}]}],
+        "inferenceConfig": {"maxTokens": fields.pop("max_tokens")},
+    }
+    if fields:
+        kwargs["additionalModelRequestFields"] = fields
+    guardrail = get_guardrail_kwargs(GuardrailTarget.BOTO3_CONVERSE)
+    if guardrail:
+        kwargs["guardrailConfig"] = guardrail
     return kwargs
 
 
@@ -324,7 +347,16 @@ def legacy_setting_warnings() -> list[str]:
 
 # Request fields whose rejection means the configured settings are wrong for the
 # model, as opposed to a bad prompt or a transient failure.
-_SETTINGS_FIELDS_IN_ERRORS = ("thinking", "output_config", "effort", "max_tokens")
+# Converse names the output cap ``maxTokens`` in schema errors and "maximum
+# tokens" in its over-limit error.
+_SETTINGS_FIELDS_IN_ERRORS = (
+    "thinking",
+    "output_config",
+    "effort",
+    "max_tokens",
+    "maxTokens",
+    "maximum tokens",
+)
 
 
 def _find_client_error(exc: BaseException, client_error_type: type) -> Optional[Any]:
@@ -385,4 +417,20 @@ def max_tokens_error(settings: LlmSettings) -> ValueError:
         f"likely because thinking used the whole budget. Raise "
         f"{settings.setting_name('max_tokens')} or reduce thinking for the "
         f"{settings.workload.value} workload."
+    )
+
+
+def converse_text(response: Dict[str, Any], settings: LlmSettings) -> str:
+    """The answer text of a Converse response.
+
+    Found by key, not position: a reasoning model may put a ``reasoningContent``
+    block first, and whether it does varies from call to call.
+    """
+    for block in response["output"]["message"]["content"]:
+        if "text" in block:
+            return block["text"]
+    if response.get("stopReason") == "max_tokens":
+        raise max_tokens_error(settings)
+    raise ValueError(
+        f"No text content block in Bedrock response (stopReason={response.get('stopReason')})"
     )

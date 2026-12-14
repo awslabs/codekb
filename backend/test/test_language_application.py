@@ -15,7 +15,7 @@ from src.service.codekb_service import CodeKBService, SpaceNotFoundError
 from src.vector import space_overview_generator as sog
 from src.vector.space_overview_generator import SpaceOverviewGenerator
 from src.vector.topdown_summarizer import _DESCRIPTION_PROMPT, _OUTCOME_OK, TopDownSummarizer
-from test.bedrock_fakes import CapturingBedrockClient, anthropic_body
+from test.bedrock_fakes import CapturingBedrockClient, converse_response
 
 JA_LINE = "Write the output in Japanese."
 JA_DESCRIPTION_LINE = "Write each description value in Japanese; keep all JSON keys exactly as given."
@@ -143,7 +143,7 @@ class _NoSvc:
 def _description_prompt(directive):
     kwargs = {} if directive is None else {"language_directive": directive}
     s = TopDownSummarizer("/tmp/project", "space", codekb_service=_NoSvc(), **kwargs)
-    s._bedrock_client = CapturingBedrockClient(anthropic_body('{"space::f": "desc"}'))
+    s._bedrock_client = CapturingBedrockClient(converse_response('{"space::f": "desc"}'))
     with patch.object(s, "_call_bedrock", wraps=s._call_bedrock) as spy:
         assert s._generate_descriptions("graph data") == ({"space::f": "desc"}, _OUTCOME_OK)
     return spy.call_args.args[0]
