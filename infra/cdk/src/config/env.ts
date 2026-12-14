@@ -108,3 +108,19 @@ const envConfig: Record<string, EnvConfig> = {
 export function getEnvConfig(environment?: string): EnvConfig {
   return envConfig[environment ?? "default"] ?? envConfig["default"];
 }
+
+/**
+ * Parse an optional true/false deploy switch. Unset or empty gives `fallback`;
+ * anything other than the exact strings "true" and "false" throws, so a typo
+ * such as "True" or "1" cannot silently leave a hardening switch off.
+ */
+export function parseBooleanFlag(
+  name: string,
+  value: string | undefined,
+  fallback: boolean,
+): boolean {
+  if (value === undefined || value === "") return fallback;
+  if (value === "true") return true;
+  if (value === "false") return false;
+  throw new Error(`${name} must be "true" or "false" (got "${value}").`);
+}

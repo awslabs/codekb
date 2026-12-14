@@ -8,7 +8,11 @@ import { OidcSecretStack } from "./stacks/oidc-secret-stack";
 import { WafStack } from "./stacks/waf-stack";
 import { EdgeStack } from "./stacks/edge-stack";
 import { CertificateStack } from "./stacks/certificate-stack";
-import { getEnvConfig, CLOUDFRONT_REGION } from "./config/env";
+import {
+  getEnvConfig,
+  parseBooleanFlag,
+  CLOUDFRONT_REGION,
+} from "./config/env";
 
 const SOLUTION_TRACKING_ID = "uksb-fkl6zxftt3";
 const stackDescription = (summary: string, tag: string): string =>
@@ -199,6 +203,15 @@ const llmEnvironment: Record<string, string> = Object.fromEntries(
   }),
 );
 
+// Opt-in hardening: run the api container with a read-only root filesystem,
+// with writable task volumes at the paths the service writes. Off by default.
+//   CODEKB_READONLY_ROOT_FS=true ./scripts/deploy.sh
+const readonlyRootFilesystem = parseBooleanFlag(
+  "CODEKB_READONLY_ROOT_FS",
+  process.env.CODEKB_READONLY_ROOT_FS,
+  false,
+);
+
 const stageConfig = getEnvConfig(stage);
 
 // Git host allowlist
@@ -377,6 +390,7 @@ const service = new ServiceStack(app, `${resourcePrefix}-service`, {
   ...(logPayloadMax !== undefined &&
     !Number.isNaN(logPayloadMax) && { logPayloadMax }),
   llmEnvironment,
+  readonlyRootFilesystem,
   summarizationConcurrency: stageConfig.summarizationConcurrency,
   containerCount: stageConfig.containerCount,
   otelLogsExporter: stageConfig.otel.logsExporter,
