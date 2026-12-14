@@ -13,6 +13,51 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Fixed
+
+- A function in an inline Rust module (`mod tests { fn helper() }`) was
+  indexed as a method, so a `self.helper()` call meant for a method of a type
+  could be linked to it. It is now a function, and a call by its path
+  (`tests::helper()`) is still linked to it (#39).
+- The parent of a method in a Rust `impl` block was built from the text of
+  the type, so `impl Display for &'a mut Value` gave the parent `'a mut
+  Value`. In an `impl` for a primitive type (`impl Float for f32`), the trait
+  was taken as the type, so the items of several impl blocks shared one id and
+  all but one were lost. The parent is now the name of the type (`Value`,
+  `f32`, and `slice` for `[T]`). V2 spaces only (#39).
+- Items in an inline Rust module (`mod tests { ... }`) had a parent that no
+  component had. The module is now a `module` component. A plain call never
+  links to a module, so `unbounded()` still reaches `fn unbounded` when a
+  `mod unbounded` exists. V2 spaces only (#39).
+- The methods of a Rust `impl` block for a type that the file does not
+  declare (`impl Value` in `parse.rs` for a `Value` in `value.rs`, `impl
+  From<Value> for String`, or an impl for a type parameter or a primitive
+  type) had a parent that no component had. The impl block is now an
+  `implementation` component, one per type and file, and its methods hang
+  under it. A backend without this change can't load a space that has such a
+  component, and a refresh with this change adds them to spaces indexed
+  before. After a rollback, index those spaces again, and don't let an old and
+  a new backend read one store. V2 spaces only (#39).
+- When one C or C++ file held two definitions with the same id, such as the
+  `#if` and `#else` branches of one function or two overloads that only a
+  template constraint tells apart, the second was dropped with its source and
+  calls. Both are now kept, and the second gets a number after its id. V2
+  spaces only (#39).
+- The owner of a C++ member defined outside its class was read from the text
+  of the declaration, so a macro, a return type or template arguments became
+  part of it (`SPDLOG_INLINE std::shared_ptr<logger> logger::clone()` got the
+  owner `std.shared_ptr<logger> logger`), and a free function with a
+  qualified return type became a method (`FMT_API std::system_error
+  vwindows_error()` was a method of `std`). In V2 spaces, the owner is now
+  read from the syntax tree. In all spaces, a constructor of a class template
+  (`Box<T>::Box`) is now a constructor, so the call graph no longer reads its
+  body, as for other constructors (#39).
+- A C++ member defined outside its class inside a namespace (`void
+  Test::Run() {}` in `namespace testing`) got a parent in its own file, which
+  no component had when a header declared the class. It now hangs under the
+  class in that namespace (`testing.Test`), and its own id does not change
+  (#39).
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
