@@ -25,6 +25,10 @@ infrastructure together.
   that no component had after the overloads got distinct ids, so a call to it
   from that definition could link to another component with the same name. It
   now points at the definition that holds it. V2 spaces only (#29).
+- A bare call such as `cls()` or `cb()` could link to a local variable or a
+  nested function of another function, also in another file or language. Such
+  a local is now visible only in its own function and in the functions nested
+  in it, at any depth, but not in the methods of a class defined in it (#29).
 
 ## [1.2.1] - 2026-12-13
 
