@@ -13,6 +13,11 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Added
+
+- A favicon and an Apple touch icon for the web app (a hexagon with a centre node on a navy tile,
+  with a light outline so it also shows on dark browser tabs). Nothing to configure.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
