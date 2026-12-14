@@ -147,10 +147,18 @@ class TestExtractors:
         assert u.by_model[CLAUDE].thinking == 312
 
     def test_from_openai_invoke(self):
-        body = {"usage": {"prompt_tokens": 800, "completion_tokens": 250, "total_tokens": 1050}}
+        body = {
+            "usage": {
+                "prompt_tokens": 800,
+                "completion_tokens": 250,
+                "total_tokens": 1050,
+                "completion_tokens_details": {"reasoning_tokens": 125},
+            }
+        }
         u = from_openai_invoke(body, QWEN)
         assert u.by_model[QWEN].input == 800
         assert u.by_model[QWEN].output == 250
+        assert u.by_model[QWEN].thinking == 125
 
     def test_from_openai_invoke_missing_usage(self):
         u = from_openai_invoke({}, QWEN)
