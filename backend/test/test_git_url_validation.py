@@ -108,8 +108,7 @@ class TestRejectsScheme:
             validate_git_url("ext::sh -c 'id'")
 
     def test_scp_style_remote(self):
-        with pytest.raises(ServiceError, match="must start with"):
-            validate_git_url("git@github.com:org/repo.git")
+        assert validate_git_url("git@github.com:org/repo.git") == "https://github.com/org/repo.git"
 
     def test_leading_dash_would_be_read_by_git_as_an_option(self):
         with pytest.raises(ServiceError, match="must start with"):

@@ -13,6 +13,11 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Added
+
+- Spaces can be created from scp-style git URLs (`git@github.com:org/repo.git`) and bare `host:org/repo.git`
+  URLs. They are rewritten to `https://host/org/repo.git` before the usual host allowlist checks.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
