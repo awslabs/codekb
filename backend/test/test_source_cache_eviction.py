@@ -629,3 +629,45 @@ class TestConfiguration:
 
         assert sp.SOURCE_CACHE_ROOT == Path("/tmp/codekb")
         assert provider.cache_root == Path("/tmp/codekb")
+
+
+class TestNoPartialTreeIsVisibleDuringHydration:
+    def test_no_file_is_visible_at_the_cache_path_during_extraction(self, tmp_path, monkeypatch):
+        # A reader arriving while extraction is still running must not
+        # see a half-written tree at the cache path. Before this fix
+        # _hydrate extracted straight into the cache path, so the first
+        # file written was already readable there -- and incomplete.
+        # Extraction now goes to `<space_id>-hydrate__tmp` beside the
+        # cache dir and is renamed into place only once it is complete,
+        # so during extraction the cache path must not exist at all.
+        provider = _provider(tmp_path, archive=_tarball({"main.py": "print(1)\n"}))
+        seen = {}
+
+        class _ObservingTar:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def extractall(self, path, **kwargs):
+                # Write one file, as a real extraction would, then look
+                # at the cache path exactly as a reader arriving at this
+                # moment would.
+                Path(path).mkdir(parents=True, exist_ok=True)
+                (Path(path) / "main.py").write_text("print(1)\n")
+                seen["cache_path_exists"] = provider.cache_path("space-a").exists()
+                seen["cache_file_exists"] = (provider.cache_path("space-a") / "main.py").exists()
+
+            def getmembers(self):
+                member = MagicMock()
+                member.size = 9
+                member.isreg.return_value = True
+                return [member]
+
+        monkeypatch.setattr(sp.tarfile, "open", lambda *a, **k: _ObservingTar())
+        root = provider.source_root("space-a")
+        assert seen == {"cache_path_exists": False, "cache_file_exists": False}
+        # Once extraction finishes, the whole tree appears at once.
+        assert (root / "main.py").read_text() == "print(1)\n"
+        assert not (tmp_path / "space-a-hydrate__tmp").exists()
