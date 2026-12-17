@@ -14,7 +14,7 @@ from src.authz.errors import (
     ReadDenied,
     WriteDenied,
 )
-from src.gitcreds.providers import PartialListing
+from src.gitcreds.providers import PartialListing, provider_family
 
 PRIVATE = {"git_url": "https://github.com/o/r.git", "visibility": "private"}
 PUBLIC = {"git_url": "https://github.com/o/r.git", "visibility": "public"}
@@ -75,6 +75,7 @@ def gate(
     on=True,
     kms=True,
     providers=("github", "gitlab", "bitbucket"),
+    allowlist="",
 ):
     """Patch the gate's seams: switch, KMS, provider-for-host, store, listing.
 
@@ -87,9 +88,18 @@ def gate(
 
     def _pfh(host):
         pid = _CLOUD_HOSTS.get((host or "").lower())
-        return object() if (pid and pid in providers) else None
+        return object() if (pid and pid in {provider_family(p) for p in providers}) else None
+
+    configured = " ".join(providers) or "none"
 
     with (
+        patch(
+            "src.gitcreds.providers.get_config",
+            side_effect=lambda key, default=None: {
+                "gitcreds.providers": configured,
+                "gitcreds.azure_devops_organizations": allowlist,
+            }.get(key, default),
+        ),
         patch("src.authz.repo_access.require_authorization", return_value=on),
         patch("src.authz.repo_access._kms_configured", return_value=kms),
         patch("src.authz.repo_access.provider_for_host", side_effect=_pfh),
@@ -377,19 +387,23 @@ def test_second_read_is_a_cache_hit_with_one_listing_and_no_store_reads():
         assert store.state_calls == 1  # single store read, only on the miss
 
 
-# ── Azure DevOps: the organization saved with the token ─────────────────────
+# ── Azure DevOps: one token per organization (azure_devops:{org}) ───────────
 
 ADO_PRIVATE = {
     "git_url": "https://dev.azure.com/contoso/mgmt/_git/infra",
     "visibility": "private",
+    "provider": "azure_devops",  # spaces store the family id
 }
 ADO_OTHER_ORG = {
     "git_url": "https://dev.azure.com/fabrikam/mgmt/_git/infra",
     "visibility": "private",
 }
+_ADO = ("azure_devops",)
 
 
 class OrgStore(FakeStore):
+    """One saved entry whatever the provider id, with ``organization``."""
+
     def __init__(self, organization, **kwargs):
         super().__init__(**kwargs)
         self._org = organization
@@ -399,62 +413,91 @@ class OrgStore(FakeStore):
         return invalid, host, token, self._org
 
 
-def test_azure_devops_listing_uses_the_saved_organization():
+class PerOrgStore(FakeStore):
+    """A token per provider id, as the store keeps them."""
+
+    def __init__(self, tokens, orgs=None):
+        super().__init__()
+        self._tokens = tokens  # provider id -> token
+        self._orgs = orgs or {}  # provider id -> saved organization, if not in the id
+        self.read_providers = []
+
+    def get_credential_state(self, sub, provider):
+        self.state_calls += 1
+        self.read_providers.append(provider)
+        token = self._tokens.get(provider)
+        org = self._orgs.get(provider) or provider.partition(":")[2] or None
+        return False, None, token, org if token else None
+
+
+def test_azure_devops_repo_is_checked_with_its_organizations_token():
     listed = {"dev.azure.com/contoso/mgmt/_git/infra": {"read": True}}
-    org_store = OrgStore("contoso")
-    with gate(store=org_store, listed=listed, providers=("azure_devops",)) as (_, list_mock):
+    store = PerOrgStore({"azure_devops:contoso": "pat-c"})
+    with gate(store=store, listed=listed, providers=_ADO) as (_, list_mock):
         repo_access.can_read(_ctx(), ADO_PRIVATE)
+    assert list_mock.call_args.args[:2] == ("azure_devops:contoso", "pat-c")
     assert list_mock.call_args.kwargs == {"organization": "contoso"}
-
-
-def test_another_organizations_repo_is_denied_without_sending_the_token_there():
-    # The token is only used to list its own organization; the other
-    # organization's repo is absent from that listing, so it is denied.
-    listed = {"dev.azure.com/contoso/mgmt/_git/infra": {"read": True}}
-    with gate(store=OrgStore("contoso"), listed=listed, providers=("azure_devops",)) as (
-        _,
-        list_mock,
-    ):
-        with pytest.raises(ReadDenied):
-            repo_access.can_read(_ctx(), ADO_OTHER_ORG)
-    assert list_mock.call_args.kwargs == {"organization": "contoso"}
+    assert store.read_providers == ["azure_devops:contoso"]
 
 
 @pytest.mark.parametrize("recheck_denied", [False, True])
-def test_another_organizations_repo_does_not_empty_the_cache(recheck_denied):
-    # Review repro: with a cached listing for contoso, a private fabrikam repo
-    # (create's re-check, or another user's space in a list) must not replace
-    # the cached listing with an empty one and hide every contoso repo.
+def test_another_organizations_repo_without_a_token_is_denied_without_a_listing(recheck_denied):
+    # Review repro: a private fabrikam repo (create's re-check, or another
+    # user's space in a list) must not touch the contoso listing. With a token
+    # per organization it reads its own, empty, entry.
     listed = {"dev.azure.com/contoso/mgmt/_git/infra": {"read": True}}
-    with gate(store=OrgStore("contoso"), listed=listed, providers=("azure_devops",)) as (
-        store,
-        list_mock,
-    ):
+    store = PerOrgStore({"azure_devops:contoso": "pat-c"})
+    with gate(store=store, listed=listed, providers=_ADO) as (_, list_mock):
         ctx = _ctx()
         repo_access.can_read(ctx, ADO_PRIVATE)  # caches the contoso listing
         with pytest.raises(ReadDenied):
             repo_access.can_read(ctx, ADO_OTHER_ORG, recheck_denied=recheck_denied)
-        repo_access.can_read(ctx, ADO_PRIVATE)  # still allowed
-    assert all(c.kwargs == {"organization": "contoso"} for c in list_mock.call_args_list)
-    assert list_mock.call_count == (2 if recheck_denied else 1)
-
-
-def test_another_organizations_repo_on_a_cold_cache_caches_the_own_listing():
-    listed = {"dev.azure.com/contoso/mgmt/_git/infra": {"read": True}}
-    with gate(store=OrgStore("contoso"), listed=listed, providers=("azure_devops",)) as (
-        store,
-        list_mock,
-    ):
-        ctx = _ctx()
-        with pytest.raises(ReadDenied):
-            repo_access.can_read(ctx, ADO_OTHER_ORG)  # first private space checked
-        repo_access.can_read(ctx, ADO_PRIVATE)  # served from the cached listing
+        repo_access.can_read(ctx, ADO_PRIVATE)  # still allowed, from the cache
     assert list_mock.call_count == 1
-    assert store.state_calls == 1
+    assert list_mock.call_args.args[0] == "azure_devops:contoso"
+
+
+def test_each_organization_is_checked_with_its_own_token_and_cache():
+    listed = {
+        "dev.azure.com/contoso/mgmt/_git/infra": {"read": True},
+        "dev.azure.com/fabrikam/mgmt/_git/infra": {"read": True},
+    }
+    store = PerOrgStore({"azure_devops:contoso": "pat-c", "azure_devops:fabrikam": "pat-f"})
+    records = [ADO_PRIVATE, ADO_OTHER_ORG]
+    with gate(store=store, listed=listed, providers=_ADO) as (_, list_mock):
+        ctx = _ctx()
+        for record in records:
+            repo_access.can_read(ctx, record)
+        for record in records:  # second pass: both from their own cache entries
+            repo_access.can_read(ctx, record)
+    assert [(c.args[0], c.args[1], c.kwargs) for c in list_mock.call_args_list] == [
+        ("azure_devops:contoso", "pat-c", {"organization": "contoso"}),
+        ("azure_devops:fabrikam", "pat-f", {"organization": "fabrikam"}),
+    ]
+    assert store.read_providers == ["azure_devops:contoso", "azure_devops:fabrikam"]
+
+
+def test_an_organization_outside_the_allowlist_gets_no_access():
+    store = PerOrgStore({"azure_devops:fabrikam": "pat-f"})
+    with gate(store=store, providers=_ADO, allowlist="contoso") as (_, list_mock):
+        with pytest.raises(ReadDenied):
+            repo_access.can_read(_ctx(), ADO_OTHER_ORG)
+    list_mock.assert_not_called()
+    assert store.read_providers == []  # no store read either
+
+
+def test_a_token_saved_under_plain_azure_devops_is_not_used():
+    # Saved before tokens were per organization: no organization in its id.
+    store = PerOrgStore({"azure_devops": "old-pat"}, orgs={"azure_devops": "contoso"})
+    with gate(store=store, providers=_ADO) as (_, list_mock):
+        with pytest.raises(ReadDenied):
+            repo_access.can_read(_ctx(), ADO_PRIVATE)
+    list_mock.assert_not_called()
+    assert store.read_providers == ["azure_devops:contoso"]
 
 
 def test_azure_devops_token_saved_without_an_organization_is_not_used():
-    with gate(store=OrgStore(None), providers=("azure_devops",)) as (_, list_mock):
+    with gate(store=OrgStore(None), providers=_ADO) as (_, list_mock):
         with pytest.raises(ReadDenied):
             repo_access.can_read(_ctx(), ADO_PRIVATE)
     list_mock.assert_not_called()

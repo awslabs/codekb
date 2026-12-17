@@ -12,12 +12,17 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ...gitcreds.providers import (
+    AZURE_DEVOPS,
     GitProvider,
     ProviderError,
     TokenInvalid,
+    azure_devops_credential_id,
+    azure_devops_organization_allowed,
     configured_self_hosted_host,
     enabled_provider_ids,
+    is_provider_enabled,
     provider_by_id,
+    provider_family,
 )
 from ...gitcreds.store import GitCredentialStore
 from ...authz.cache import invalidate_user
@@ -36,7 +41,9 @@ class GitCredentialRequest(BaseModel):
         None,
         description=(
             "Azure DevOps organization (dev.azure.com/<organization>) the token is for. "
-            "Required for azure_devops; ignored for other providers."
+            "Required for azure_devops, where the token is saved as "
+            "azure_devops:<organization>; ignored for azure_devops:<organization>, "
+            "which names its own, and for other providers."
         ),
     )
     # No host field: the self-hosted host comes from the provider's *_CUSTOM_HOST
@@ -78,17 +85,34 @@ def _response(provider: str, username: str, status: str, organization: Optional[
     return body
 
 
+def _organization_not_allowed(organization: str) -> HTTPException:
+    return HTTPException(
+        status_code=400,
+        detail=(
+            f"Azure DevOps organization '{organization}' isn't allowed on this instance. "
+            "Ask your administrator to add it to CODEKB_AZURE_DEVOPS_ORGANIZATIONS."
+        ),
+    )
+
+
 def _enabled_adapter(provider: str) -> GitProvider:
     """Resolve a provider that is enabled on this deployment, else HTTP 400.
 
-    Keeps the API in step with the UI, which only lists enabled providers.
+    Keeps the API in step with the UI, which only lists enabled providers. An
+    ``azure_devops:<organization>`` id is enabled when ``azure_devops`` is and
+    the organization is allowed.
     """
-    if (provider or "").strip().lower() not in enabled_provider_ids():
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported provider '{provider}'. Enabled: {', '.join(enabled_provider_ids())}",
-        )
-    return provider_by_id(provider)
+    pid = (provider or "").strip().lower()
+    if is_provider_enabled(pid):
+        return provider_by_id(pid)
+    if provider_family(pid) == AZURE_DEVOPS and AZURE_DEVOPS in enabled_provider_ids():
+        org = pid.partition(":")[2]
+        if org and not azure_devops_organization_allowed(org):
+            raise _organization_not_allowed(org)
+    raise HTTPException(
+        status_code=400,
+        detail=f"Unsupported provider '{provider}'. Enabled: {', '.join(enabled_provider_ids())}",
+    )
 
 
 @router.get("")
@@ -109,13 +133,19 @@ async def save_git_credential(provider: str, body: GitCredentialRequest, request
     # Host comes from operator config (*_CUSTOM_HOST), not the client: the custom
     # host if one is set for this provider, else None (cloud).
     host = configured_self_hosted_host(adapter.id)
-    # Azure DevOps PATs are scoped to one organization, so the user names it.
-    organization: Optional[str] = None
-    if _requires_organization(adapter):
+    # Azure DevOps PATs are scoped to one organization, and each is saved under
+    # its own azure_devops:<organization> id, so a user can hold one per
+    # organization. Saving to azure_devops names the organization in the body.
+    organization: Optional[str] = getattr(adapter, "fixed_organization", None)
+    if _requires_organization(adapter) and not organization:
         try:
             organization = adapter.normalize_organization(body.organization)  # type: ignore[attr-defined]
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
+        if not azure_devops_organization_allowed(organization):
+            raise _organization_not_allowed(organization)
+        adapter = provider_by_id(azure_devops_credential_id(organization))
+        organization = adapter.fixed_organization  # type: ignore[attr-defined]
 
     try:
         identity = _validate(adapter, body.token, host, organization)
@@ -155,13 +185,18 @@ async def test_git_credential(provider: str, request: Request) -> dict:
         _, token, organization = store.get_credential(sub, adapter.id)
     except StorageError as e:
         raise HTTPException(status_code=503, detail=str(e))
+    organization = getattr(adapter, "fixed_organization", None) or organization
     if not token:
         raise HTTPException(status_code=404, detail=f"No {adapter.id} credential to test")
-    if _requires_organization(adapter) and not organization:
-        # Saved before the organization was part of the connection.
+    if _requires_organization(adapter) and not getattr(adapter, "fixed_organization", None):
+        # A token saved under plain azure_devops, before tokens were saved per
+        # organization. It is no longer used.
         raise HTTPException(
             status_code=400,
-            detail="This connection has no organization. Update it and enter your organization.",
+            detail=(
+                "Azure DevOps tokens are saved per organization. Delete this connection "
+                "and add the organization again."
+            ),
         )
 
     host = configured_self_hosted_host(adapter.id)

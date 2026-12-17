@@ -19,8 +19,20 @@ import { api, ApiError, GitCredential } from "../api/client";
 // by the server (config.git_credential_providers); this only supplies the label
 // and the minimum token scopes. Unknown ids fall back sensibly. `organization`
 // marks a provider whose tokens are scoped to one organization (Azure DevOps):
-// the form asks for it and it is saved with the token.
-const PROVIDER_META: Record<string, { label: string; scopes: string; organization?: boolean }> = {
+// the form asks for it. Azure DevOps tokens are saved per organization under
+// `azure_devops:{org}`; `fixedOrganization` marks such a saved connection, whose
+// update form doesn't ask for the organization again.
+interface ProviderMeta {
+  label: string;
+  scopes: string;
+  scopesParams?: Record<string, string>;
+  organization?: boolean;
+  fixedOrganization?: string;
+}
+
+const AZURE_DEVOPS_ORG_PREFIX = "azure_devops:";
+
+const PROVIDER_META: Record<string, ProviderMeta> = {
   github: {
     label: "GitHub",
     scopes: "gitCredentials.scopesGithub",
@@ -40,8 +52,18 @@ const PROVIDER_META: Record<string, { label: string; scopes: string; organizatio
   },
 };
 
-const metaFor = (id: string) =>
-  PROVIDER_META[id] ?? { label: id, scopes: "" };
+const metaFor = (id: string): ProviderMeta => {
+  if (id.startsWith(AZURE_DEVOPS_ORG_PREFIX)) {
+    const org = id.slice(AZURE_DEVOPS_ORG_PREFIX.length);
+    return {
+      label: `Azure DevOps (${org})`,
+      scopes: "gitCredentials.scopesAzureDevopsOrganization",
+      scopesParams: { organization: org },
+      fixedOrganization: org,
+    };
+  }
+  return PROVIDER_META[id] ?? { label: id, scopes: "" };
+};
 
 interface Draft {
   username: string;
@@ -73,7 +95,9 @@ export default function GitCredentials() {
       .then(([cfg, list]) => {
         setProviders(cfg.git_credential_providers ?? []);
         const byProvider: Record<string, GitCredential> = {};
-        for (const c of list) byProvider[c.provider] = c;
+        // Azure DevOps connections are `azure_devops:{org}`; plain `azure_devops`
+        // is only the form for adding one, never a saved connection.
+        for (const c of list) if (c.provider !== "azure_devops") byProvider[c.provider] = c;
         setConnected(byProvider);
       })
       .catch(() => {
@@ -225,7 +249,11 @@ export default function GitCredentials() {
         <FormField
           label={t("gitCredentials.token")}
           description={t("gitCredentials.tokenDescription")}
-          constraintText={meta.scopes ? t("gitCredentials.minimumScopes", { scopes: t(meta.scopes) }) : undefined}
+          constraintText={
+            meta.scopes
+              ? t("gitCredentials.minimumScopes", { scopes: t(meta.scopes, meta.scopesParams) })
+              : undefined
+          }
         >
           <Input
             type="password"
@@ -291,7 +319,10 @@ export default function GitCredentials() {
                 </div>
                 {(conn.username || conn.organization) && (
                   <Box color="text-body-secondary">
-                    {[conn.username, conn.organization].filter(Boolean).join(" · ")}
+                    {/* A fixed organization is already in the title. */}
+                    {[conn.username, meta.fixedOrganization ? null : conn.organization]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </Box>
                 )}
               </div>
@@ -314,6 +345,28 @@ export default function GitCredentials() {
       <Container key={id} header={<Header variant="h3">{meta.label}</Header>}>
         {connectForm(id, false)}
       </Container>
+    );
+  };
+
+  // Azure DevOps: a box per saved organization, then a form to add another.
+  // Saving to `azure_devops` stores the token as `azure_devops:{org}`.
+  const renderAzureDevops = () => {
+    const orgIds = Object.keys(connected)
+      .filter((id) => id.startsWith(AZURE_DEVOPS_ORG_PREFIX))
+      .sort();
+    return (
+      <SpaceBetween key="azure_devops" size="l">
+        {orgIds.map(renderProvider)}
+        <Container
+          header={
+            <Header variant="h3" description={t("gitCredentials.azureDevopsOrganizationsHint")}>
+              {orgIds.length > 0 ? t("gitCredentials.addAzureDevopsOrganization") : metaFor("azure_devops").label}
+            </Header>
+          }
+        >
+          {connectForm("azure_devops", false)}
+        </Container>
+      </SpaceBetween>
     );
   };
 
@@ -345,7 +398,9 @@ export default function GitCredentials() {
           {t("gitCredentials.notEnabledBody")}
         </Alert>
       ) : (
-        <SpaceBetween size="l">{providers.map(renderProvider)}</SpaceBetween>
+        <SpaceBetween size="l">
+          {providers.map((id) => (id === "azure_devops" ? renderAzureDevops() : renderProvider(id)))}
+        </SpaceBetween>
       )}
     </SpaceBetween>
   );

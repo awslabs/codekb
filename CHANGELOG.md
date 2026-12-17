@@ -16,9 +16,11 @@ infrastructure together.
 ### Added
 
 - Azure DevOps Services as a git credentials provider (`azure_devops`). Users
-  save an organization-scoped personal access token on the Git credentials page,
-  as for GitHub, and enter the organization the token is for. The token is only
-  sent to that organization. Visibility is read from the project, and
+  add their organizations on the Git credentials page, each with its own
+  organization-scoped personal access token (Code (Read)), and a repository
+  uses the token for the organization in its URL. A token is only sent to its
+  own organization. `CODEKB_AZURE_DEVOPS_ORGANIZATIONS` optionally limits which
+  organizations users can add. Visibility is read from the project, and
   maintainer actions map to the Edit policies and Manage permissions repository
   permissions. The Clone dialog URL and the short `/{org}/_git/{repo}` form are
   both accepted. Azure DevOps Server and SSH URLs are not supported.

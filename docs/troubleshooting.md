@@ -65,11 +65,14 @@
   URL from the repository's **Clone** dialog,
   `https://dev.azure.com/{org}/{project}/_git/{repo}`. If branches still don't
   load from that URL, check that the PAT has the **Code (Read)** scope.
-- Azure DevOps: the repository must be in the organization saved with your
-  token (shown on the Git credentials page), and the PAT must have access to
-  that organization. A PAT for another organization is reported as invalid.
-  A repository in a different organization gets no token, so it reads as
-  private and is refused.
+- Azure DevOps: add the repository's organization on the Git credentials page
+  with a PAT for that organization. A PAT for another organization is reported
+  as invalid. A repository in an organization you haven't added gets no token,
+  so it reads as private and is refused.
+- Azure DevOps "This token can't read repositories": the PAT is valid but lacks
+  the **Code (Read)** scope. Create one with Code (Read) and save it again.
+- Azure DevOps "isn't allowed on this instance": the operator has limited
+  organizations with `CODEKB_AZURE_DEVOPS_ORGANIZATIONS`. Ask them to add yours.
 - Azure DevOps refresh or delete refused on a repository you maintain: CodeKB
   could not read your write-level permissions (the service log says why), so
   your repositories are read-only. It checks again within 5 minutes.

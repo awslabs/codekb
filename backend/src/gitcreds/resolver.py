@@ -11,9 +11,12 @@ from typing import Optional
 from urllib.parse import urlparse
 
 from .providers import (
+    AZURE_DEVOPS,
     GitProvider,
+    credential_provider_id,
     enabled_provider_ids,
     get_provider,
+    is_provider_enabled,
     provider_by_id,
     saved_token_matches_repo,
 )
@@ -37,18 +40,22 @@ def resolve_repo_credential(
     store = GitCredentialStore()
     enabled = set(enabled_provider_ids())
 
-    # The repo's cloud host or configured custom host.
-    pid = get_provider(git_url)
-    if pid and pid in enabled:
+    # The repo's cloud host or configured custom host. For Azure DevOps, the
+    # entry for the organization in the repo's URL.
+    pid = credential_provider_id(git_url)
+    if pid and is_provider_enabled(pid):
         provider = provider_by_id(pid)
         saved_host, token, saved_org = store.get_credential(sub, provider.id)  # one read
         if saved_token_matches_repo(provider.id, saved_host, git_url, saved_org):
             return provider, token
         return provider, None
+    if get_provider(git_url) == AZURE_DEVOPS:
+        # An organization that isn't allowed, or no organization in the URL. A
+        # token saved for another organization is never a fallback.
+        return None, None
 
     # Fallback: a custom host the caller saved a token under that the server's
-    # custom-host config doesn't name. Azure DevOps has no custom host, so it
-    # never reaches here (its token check also needs the saved organization).
+    # custom-host config doesn't name.
     for p, stored in store.hosts_by_provider(sub).items():
         if p in enabled and saved_token_matches_repo(p, stored, git_url):
             _, token, _ = store.get_credential(sub, p)

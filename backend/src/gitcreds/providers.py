@@ -36,6 +36,12 @@ _NO_PROVIDERS = "none"
 # Supported cloud provider ids.
 GITHUB, GITLAB, BITBUCKET = "github", "gitlab", "bitbucket"
 AZURE_DEVOPS = "azure_devops"
+# ``azure_devops:{org}`` is the provider id a user's token for one Azure DevOps
+# organization is saved, encrypted and cached under, so a user can hold one token
+# per organization. Enabling ``azure_devops`` admits every organization, or those
+# in ``CODEKB_AZURE_DEVOPS_ORGANIZATIONS`` when it is set.
+AZURE_DEVOPS_ORG_PREFIX = f"{AZURE_DEVOPS}:"
+_ORGS_CONFIG_VAR = "CODEKB_AZURE_DEVOPS_ORGANIZATIONS"
 
 # Cloud API bases per provider (the self-hosted base comes from config instead).
 GITHUB_API = "https://api.github.com"
@@ -659,10 +665,10 @@ class AzureDevOpsProvider:
     """Azure DevOps Services (dev.azure.com).
 
     Tokens are organization-scoped personal access tokens, sent as HTTP Basic
-    with an empty username. Each user saves the organization with their token
-    (``requires_organization``); API calls, the saved-token check and the git
-    auth header all stay inside that organization, so a token is never sent to
-    another organization on the shared host. Azure DevOps Server (self-hosted)
+    with an empty username. A user saves one token per organization, each under
+    its own ``azure_devops:{org}`` id; API calls, the saved-token check and the
+    git auth header all stay inside that organization, so a token is never sent
+    to another organization on the shared host. Azure DevOps Server (self-hosted)
     is not supported. Enabled via ``gitcreds.providers``; off by default.
 
     Two Azure DevOps behaviours shape this adapter:
@@ -686,6 +692,19 @@ class AzureDevOpsProvider:
     _SELF_HOSTED_KEY = None  # Azure DevOps Server is not supported.
     # A token is saved together with the organization it was issued for.
     requires_organization = True
+    # Set on an ``azure_devops:{org}`` adapter: the organization is part of the id.
+    fixed_organization: Optional[str] = None
+
+    def __init__(self, organization: Optional[str] = None) -> None:
+        """``organization`` makes the ``azure_devops:{org}`` adapter, the one a
+        user's token for that organization is saved under. Its own id keeps each
+        token in a separate store entry, KMS encryption context and
+        permission-cache entry. The organization is lowercased because those
+        keys match exactly."""
+        if organization is not None:  # "" is refused, not a plain adapter
+            org = self.normalize_organization(organization).lower()
+            self.fixed_organization = org
+            self.id = f"{AZURE_DEVOPS_ORG_PREFIX}{org}"
 
     @staticmethod
     def normalize_organization(value: Optional[str]) -> str:
@@ -703,9 +722,10 @@ class AzureDevOpsProvider:
         return org
 
     def _org_base(self, organization: Optional[str]) -> str:
-        """``https://dev.azure.com/{org}``; raises if the organization isn't valid."""
+        """``https://dev.azure.com/{org}``; raises if the organization isn't valid.
+        An ``azure_devops:{org}`` adapter always uses its own organization."""
         try:
-            org = self.normalize_organization(organization)
+            org = self.normalize_organization(self.fixed_organization or organization)
         except ValueError as e:
             raise ProviderError(str(e)) from e
         return f"https://{self._HOST}/{quote(org, safe='')}"
@@ -718,8 +738,9 @@ class AzureDevOpsProvider:
         return headers
 
     def owns_repo(self, git_url: str, organization: Optional[str]) -> bool:
-        """True if ``git_url`` is a repo in ``organization`` (case-insensitive)."""
-        org = (organization or "").strip()
+        """True if ``git_url`` is a repo in ``organization`` (case-insensitive),
+        or in its own organization for an ``azure_devops:{org}`` adapter."""
+        org = (self.fixed_organization or organization or "").strip()
         segments = _ado_segments(git_url)
         return bool(org and segments) and unquote(segments[0]).lower() == org.lower()
 
@@ -762,6 +783,21 @@ class AzureDevOpsProvider:
         ):
             # A bad token is answered as the anonymous user, not with a 401.
             raise TokenInvalid("Invalid or expired token, or a token for another organization")
+        # connectionData answers any valid token, whatever its scopes. The repo
+        # listing needs Code (Read), so check it here rather than save a token
+        # that is marked expired at its first listing.
+        try:
+            _list_get(
+                f"{self._org_base(organization)}/_apis/git/repositories",
+                self._headers(token),
+                {"api-version": _ADO_API_VERSION},
+                "Azure DevOps",
+            )
+        except TokenInvalid as e:
+            raise TokenInvalid(
+                "This token can't read repositories in the organization. "
+                "Give it the Code (Read) scope."
+            ) from e
         return {
             "username": _identity(user, "Azure DevOps", "providerDisplayName", "customDisplayName")
         }
@@ -958,6 +994,28 @@ _ALL_GIT_PROVIDERS: dict[str, GitProvider] = {
 }
 
 
+def _lookup(provider_id: Optional[str]) -> Optional[GitProvider]:
+    """The adapter for ``provider_id``, an ``azure_devops:{org}`` id included, or
+    ``None``. Per-organization adapters hold no state beyond the name and cost
+    nothing to build, so they are made on demand rather than cached per id."""
+    pid = (provider_id or "").strip().lower()
+    provider = _ALL_GIT_PROVIDERS.get(pid)
+    if provider is not None:
+        return provider
+    if pid.startswith(AZURE_DEVOPS_ORG_PREFIX):
+        try:
+            return AzureDevOpsProvider(pid[len(AZURE_DEVOPS_ORG_PREFIX) :])
+        except ValueError:  # not an organization name
+            return None
+    return None
+
+
+def provider_family(provider_id: Optional[str]) -> str:
+    """``azure_devops`` for an ``azure_devops:{org}`` id; any other id unchanged."""
+    pid = (provider_id or "").strip().lower()
+    return AZURE_DEVOPS if pid.startswith(AZURE_DEVOPS_ORG_PREFIX) else pid
+
+
 def enabled_provider_ids() -> list[str]:
     """Enabled provider ids in config order, from ``gitcreds.providers``
     (``CODEKB_GIT_CREDENTIALS_PROVIDERS``), comma/space-separated. ``NONE`` yields
@@ -986,9 +1044,17 @@ def enabled_provider_ids() -> list[str]:
         return []
     unknown = [t for t in tokens if t not in _ALL_GIT_PROVIDERS]
     if unknown:
+        hint = ""
+        if any(t.startswith(AZURE_DEVOPS_ORG_PREFIX) for t in unknown):
+            hint = (
+                f" Azure DevOps organizations aren't listed here: enable {AZURE_DEVOPS} and "
+                f"users add their organizations on the Git credentials page. To limit "
+                f"which, set {_ORGS_CONFIG_VAR}."
+            )
         raise ConfigurationError(
             f"{_CONFIG_VAR} names unknown provider(s) {', '.join(repr(u) for u in unknown)}. "
-            f"Set it to {choices} in the environment (.env / ECS task definition) and restart."
+            f"Set it to {choices} in the environment (.env / ECS task definition) and "
+            f"restart.{hint}"
         )
 
     ids: list[str] = []
@@ -998,32 +1064,87 @@ def enabled_provider_ids() -> list[str]:
     return ids
 
 
+def azure_devops_allowed_organizations() -> Optional[frozenset[str]]:
+    """Organizations users may save Azure DevOps tokens for, lowercased, from
+    ``gitcreds.azure_devops_organizations`` (``CODEKB_AZURE_DEVOPS_ORGANIZATIONS``),
+    comma/space-separated. ``None`` when unset: any organization is allowed.
+
+    All organizations share ``dev.azure.com``, so ``CODEKB_ALLOWED_GIT_HOSTS``
+    can't tell them apart; this is the only way to limit them. Raises
+    ``ConfigurationError`` on a value that isn't an organization name.
+    """
+    raw = get_config("gitcreds.azure_devops_organizations", "") or ""
+    names = [t.strip().lower() for t in str(raw).replace(",", " ").split()]
+    bad = [n for n in names if not _ADO_ORG_RE.match(n)]
+    if bad:
+        raise ConfigurationError(
+            f"{_ORGS_CONFIG_VAR} names {', '.join(repr(b) for b in bad)}, which "
+            "aren't Azure DevOps organization names (letters, digits and hyphens). "
+            "Fix it in the environment (.env / ECS task definition) and restart."
+        )
+    return frozenset(names) or None
+
+
+def azure_devops_organization_allowed(organization: Optional[str]) -> bool:
+    """Whether a user may save a token for ``organization`` on this deployment."""
+    allowed = azure_devops_allowed_organizations()
+    return allowed is None or (organization or "").strip().lower() in allowed
+
+
+def azure_devops_credential_id(organization: str) -> str:
+    """``azure_devops:{org}``: the id a token for ``organization`` is saved under.
+    Raises ``ValueError`` if it isn't an organization name."""
+    org = AzureDevOpsProvider.normalize_organization(organization).lower()
+    return f"{AZURE_DEVOPS_ORG_PREFIX}{org}"
+
+
+def is_provider_enabled(provider_id: Optional[str]) -> bool:
+    """Whether credentials for ``provider_id`` may be saved and used here.
+
+    An ``azure_devops:{org}`` id is enabled when ``azure_devops`` is, and its
+    organization passes ``CODEKB_AZURE_DEVOPS_ORGANIZATIONS`` when that is set.
+    """
+    pid = (provider_id or "").strip().lower()
+    if provider_family(pid) not in enabled_provider_ids() or _lookup(pid) is None:
+        return False
+    if pid.startswith(AZURE_DEVOPS_ORG_PREFIX):
+        return azure_devops_organization_allowed(pid[len(AZURE_DEVOPS_ORG_PREFIX) :])
+    return True
+
+
 def validate_provider_config() -> None:
-    """Fail startup on an unusable provider list or a malformed self-hosted host
-    URL, so a typo stops the service instead of surfacing per request.
+    """Fail startup on an unusable provider list, a malformed self-hosted host URL
+    or a malformed Azure DevOps organization list, so a typo stops the service
+    instead of surfacing per request.
     """
     ids = enabled_provider_ids()
     for provider in _ALL_GIT_PROVIDERS.values():
         _self_hosted_of(provider)  # raises on a malformed self-hosted host URL
+    allowed = azure_devops_allowed_organizations()
     logger.info(
         "Git credential providers enabled: %s",
         ", ".join(ids) if ids else "none (public repositories only)",
     )
+    if AZURE_DEVOPS in ids:
+        logger.info(
+            "Azure DevOps organizations allowed: %s",
+            ", ".join(sorted(allowed)) if allowed else "any",
+        )
 
 
 def provider_by_id(provider_id: str) -> GitProvider:
     """Resolve an implemented provider by id, or raise ``ProviderError``."""
-    pid = (provider_id or "").strip().lower()
-    if pid not in _ALL_GIT_PROVIDERS:
+    provider = _lookup(provider_id)
+    if provider is None:
         raise ProviderError(f"Unknown provider: {provider_id!r}")
-    return _ALL_GIT_PROVIDERS[pid]
+    return provider
 
 
 def provider_for_host(host: str) -> Optional[GitProvider]:
     """Resolve an enabled provider that owns ``host``, or ``None``."""
     for pid in enabled_provider_ids():
-        provider = _ALL_GIT_PROVIDERS[pid]
-        if provider.match(host):
+        provider = _lookup(pid)
+        if provider is not None and provider.match(host):
             return provider
     return None
 
@@ -1032,7 +1153,7 @@ def configured_self_hosted_host(provider_id: str) -> Optional[str]:
     """The self-hosted host configured for a provider (its ``*_CUSTOM_HOST``), or
     ``None`` for cloud-only. Lets the save path take the host from operator config
     instead of asking the user for it."""
-    provider = _ALL_GIT_PROVIDERS.get((provider_id or "").strip().lower())
+    provider = _lookup(provider_id)
     if provider is None:
         return None
     sh = _self_hosted_of(provider)
@@ -1073,14 +1194,14 @@ def saved_token_matches_repo(
         return False
     # Providers that share one host across tenants (Azure DevOps organizations)
     # also check the repo belongs to the tenant the token was issued for.
-    owns_repo = getattr(_ALL_GIT_PROVIDERS[provider_id], "owns_repo", None)
+    owns_repo = getattr(_lookup(provider_id), "owns_repo", None)
     return owns_repo(git_url, saved_organization) if owns_repo is not None else True
 
 
 def saved_token_matches_host(provider_id: str, saved_host: Optional[str], git_url: str) -> bool:
     """The host half of ``saved_token_matches_repo``: whether ``git_url`` is on the
     host the token was saved for (its custom host, or the provider's cloud host)."""
-    provider = _ALL_GIT_PROVIDERS.get(provider_id)
+    provider = _lookup(provider_id)
     if provider is None:
         return False
     repo_host = _bare_host(urlparse((git_url or "").strip()).hostname)
@@ -1090,8 +1211,26 @@ def saved_token_matches_host(provider_id: str, saved_host: Optional[str], git_ur
 
 def requires_organization(provider_id: str) -> bool:
     """True for a provider whose tokens are saved with an organization (Azure DevOps)."""
-    provider = _ALL_GIT_PROVIDERS.get((provider_id or "").strip().lower())
-    return bool(getattr(provider, "requires_organization", False))
+    return bool(getattr(_lookup(provider_id), "requires_organization", False))
+
+
+def credential_provider_id(git_url: str) -> Optional[str]:
+    """The provider id a caller's token for ``git_url`` is saved under.
+
+    ``get_provider``'s id, except that an Azure DevOps repo maps to
+    ``azure_devops:{org}`` for the organization in its URL, so the repo's own
+    organization picks the token. ``None`` for an Azure DevOps URL with no valid
+    organization. Spaces store ``get_provider``'s id, and this is worked out on
+    each check.
+    """
+    pid = get_provider(git_url)
+    if pid != AZURE_DEVOPS:
+        return pid
+    segments = _ado_segments(git_url)
+    try:
+        return azure_devops_credential_id(unquote(segments[0])) if segments else None
+    except ValueError:
+        return None
 
 
 def get_visibility(git_url: str, token: Optional[str] = None) -> str:

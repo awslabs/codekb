@@ -17,6 +17,8 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from src.core.logging_utils import ConfigurationError
+
 from src.authz import ladder
 from src.authz.repo_access import _map_level
 from src.gitcreds import providers
@@ -26,9 +28,13 @@ from src.gitcreds.providers import (
     ProviderError,
     TokenInvalid,
     VisibilityError,
+    credential_provider_id,
+    enabled_provider_ids,
+    is_provider_enabled,
     get_provider,
     get_visibility,
     list_accessible_repos,
+    provider_by_id,
     normalize_azure_devops_url,
     saved_token_matches_repo,
     validate_provider_config,
@@ -140,10 +146,34 @@ def test_validate_token_returns_display_name_and_sends_org_scoped_basic_auth():
         with patch("httpx.get", return_value=_Resp(200, body)) as get:
             identity = AzureDevOpsProvider().validate_token("tok", organization=ORG)
             assert identity == {"username": "Jimmy Morgan"}
-    assert _call_url(get) == f"https://dev.azure.com/{ORG}/_apis/connectionData"
-    headers = get.call_args.kwargs["headers"]
-    assert headers["Authorization"] == _basic("tok")
-    assert headers["X-TFS-FedAuthRedirect"] == "Suppress"
+    identity_call, repos_call = get.call_args_list
+    assert identity_call.args[0] == f"https://dev.azure.com/{ORG}/_apis/connectionData"
+    # The second call checks the token can read code (Code (Read)).
+    assert repos_call.args[0] == f"https://dev.azure.com/{ORG}/_apis/git/repositories"
+    for call in (identity_call, repos_call):
+        assert call.kwargs["headers"]["Authorization"] == _basic("tok")
+        assert call.kwargs["headers"]["X-TFS-FedAuthRedirect"] == "Suppress"
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_validate_token_without_code_read_is_refused_naming_the_scope(status):
+    # A valid PAT without Code (Read) passes connectionData but can't list repos.
+    identity = {
+        "authenticatedUser": {"descriptor": "Microsoft.IdentityModel.Claims.ClaimsIdentity;a"}
+    }
+    with _config(), patch("httpx.get", side_effect=[_Resp(200, identity), _Resp(status)]):
+        with pytest.raises(TokenInvalid, match=r"Code \(Read\)"):
+            AzureDevOpsProvider().validate_token("tok", organization=ORG)
+
+
+def test_validate_token_repo_check_outage_is_a_provider_error():
+    identity = {
+        "authenticatedUser": {"descriptor": "Microsoft.IdentityModel.Claims.ClaimsIdentity;a"}
+    }
+    with _config(), patch("httpx.get", side_effect=[_Resp(200, identity), _Resp(503)]):
+        with pytest.raises(ProviderError) as e:
+            AzureDevOpsProvider().validate_token("tok", organization=ORG)
+    assert not isinstance(e.value, TokenInvalid)
 
 
 def test_validate_token_rejects_the_anonymous_identity():
@@ -607,3 +637,115 @@ def test_git_header_is_scoped_to_the_organization_path():
     env = _git_env(scope, header)
     assert env["GIT_CONFIG_KEY_1"] == f"http.https://dev.azure.com/{ORG}/.extraheader"
     assert env["GIT_CONFIG_VALUE_1"] == "Authorization: " + _basic("tok")
+
+
+# ── one token per organization: azure_devops:{org} ──────────────────────────
+
+_IDENTITY = {
+    "authenticatedUser": {
+        "descriptor": "Microsoft.IdentityModel.Claims.ClaimsIdentity;abc",
+        "providerDisplayName": "Jimmy Morgan",
+    }
+}
+
+
+@pytest.mark.parametrize("value", ["azure_devops:contoso", "github azure_devops:contoso"])
+def test_organizations_are_not_listed_in_the_provider_config(value):
+    with _config(**{"gitcreds.providers": value}):
+        with pytest.raises(ConfigurationError, match="CODEKB_AZURE_DEVOPS_ORGANIZATIONS"):
+            enabled_provider_ids()
+
+
+@pytest.mark.parametrize(
+    "allowlist, organization, allowed",
+    [
+        ("", "anything", True),  # unset: any organization
+        ("Contoso, fabrikam", "contoso", True),  # case-insensitive, comma or space
+        ("contoso fabrikam", "FABRIKAM", True),
+        ("contoso", "fabrikam", False),
+    ],
+)
+def test_allowlist_limits_which_organizations_can_be_used(allowlist, organization, allowed):
+    with _config(
+        **{"gitcreds.providers": "azure_devops", "gitcreds.azure_devops_organizations": allowlist}
+    ):
+        assert is_provider_enabled(f"azure_devops:{organization.lower()}") is allowed
+        assert is_provider_enabled("azure_devops")
+
+
+def test_organization_ids_need_azure_devops_enabled():
+    with _config(**{"gitcreds.providers": "github"}):
+        assert not is_provider_enabled("azure_devops:contoso")
+
+
+@pytest.mark.parametrize("value", ["a/b", "-x", "contoso,https://dev.azure.com/x"])
+def test_allowlist_with_a_bad_name_stops_startup(value):
+    with _config(
+        **{"gitcreds.providers": "azure_devops", "gitcreds.azure_devops_organizations": value}
+    ):
+        with pytest.raises(ConfigurationError, match="CODEKB_AZURE_DEVOPS_ORGANIZATIONS"):
+            validate_provider_config()
+
+
+@pytest.mark.parametrize("value", ["azure_devops:", "azure_devops:a/b", "azure_devops:-x"])
+def test_an_id_that_names_no_organization_is_not_a_provider(value):
+    with _config(**{"gitcreds.providers": "azure_devops"}):
+        assert not is_provider_enabled(value)
+        with pytest.raises(ProviderError):
+            provider_by_id(value)
+
+
+def test_an_organization_id_is_fixed_to_its_organization():
+    provider = provider_by_id("azure_devops:Contoso")
+    assert provider.id == "azure_devops:contoso"
+    assert provider.fixed_organization == "contoso"
+    assert provider.requires_organization
+    # It never takes another organization from the caller.
+    with _config(), patch("httpx.get", return_value=_Resp(200, _IDENTITY)) as get:
+        provider.validate_token("pat", organization="fabrikam")  # nosec B106
+    assert {c.args[0].split("/_apis/")[0] for c in get.call_args_list} == {
+        "https://dev.azure.com/contoso"
+    }
+    assert provider.owns_repo(REPO_URL, "fabrikam")
+    assert not provider.owns_repo("https://dev.azure.com/fabrikam/mgmt/_git/infra", "fabrikam")
+
+
+def test_an_organization_id_token_only_matches_its_own_organizations_repos():
+    pid = "azure_devops:contoso"
+    assert saved_token_matches_repo(pid, None, REPO_URL, "contoso")
+    assert not saved_token_matches_repo(
+        pid, None, "https://dev.azure.com/fabrikam/mgmt/_git/infra", "contoso"
+    )
+    assert not saved_token_matches_repo(pid, None, "https://github.com/contoso/infra", "contoso")
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        # The organization in the repo URL picks the token, lowercased.
+        (REPO_URL, "azure_devops:contoso"),
+        (f"https://{ORG}@dev.azure.com/Contoso/_git/infra", "azure_devops:contoso"),
+        ("https://dev.azure.com/fabrikam/p/_git/r", "azure_devops:fabrikam"),
+        # Other hosts are unaffected.
+        ("https://github.com/contoso/infra", "github"),
+        # No organization: no token.
+        ("https://dev.azure.com/", None),
+    ],
+)
+def test_credential_provider_id_follows_the_repos_organization(url, expected):
+    assert credential_provider_id(url) == expected
+
+
+def test_an_organization_id_lists_its_own_organization():
+    page = {"value": [{"remoteUrl": REPO_URL, "id": "r1", "project": {"id": "p1"}}]}
+    with _config(), patch("httpx.get", return_value=_Resp(200, page)) as get:
+        with patch.object(AzureDevOpsProvider, "_permission_bits", return_value=None):
+            listed = list_accessible_repos("azure_devops:contoso", "pat", organization=None)  # nosec B106
+    assert _call_url(get).startswith("https://dev.azure.com/contoso/_apis/git/repositories")
+    assert f"dev.azure.com/{ORG}/mgmt/_git/infra" in listed
+
+
+def test_an_organization_id_maps_permissions_like_azure_devops():
+    assert (
+        _map_level("azure_devops:contoso", {"read": True, "edit_policies": True}) == ladder.MAINTAIN
+    )

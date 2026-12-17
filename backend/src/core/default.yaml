@@ -220,9 +220,12 @@ gitcreds:
   github_custom_host: ""     # env CODEKB_GITHUB_CUSTOM_HOST
   gitlab_custom_host: ""     # env CODEKB_GITLAB_CUSTOM_HOST
   bitbucket_custom_host: ""  # env CODEKB_BITBUCKET_CUSTOM_HOST
-  # Azure DevOps has no setting here: each user saves the organization with
-  # their PAT on the Git credentials page, and the token is only ever sent to
-  # that organization.
+  # Azure DevOps: each user adds their organizations on the Git credentials
+  # page, one PAT per organization, and each token is only ever sent to its own
+  # organization. Optional allowlist of organization names users may add,
+  # comma/space-separated; empty allows any. All organizations share
+  # dev.azure.com, so CODEKB_ALLOWED_GIT_HOSTS can't limit them.
+  azure_devops_organizations: ""  # env CODEKB_AZURE_DEVOPS_ORGANIZATIONS
 
 # Authentication: require every /api and /mcp request to carry a verified
 # identity. On by default (fail-closed). The canonical override is
