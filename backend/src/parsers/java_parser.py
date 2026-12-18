@@ -14,7 +14,11 @@ class JavaParser(BaseLanguageParser):
 
     def get_call_node_types(self) -> List[str]:
         """Return AST node types that represent function calls in Java."""
-        return ["method_invocation"]
+        # A method reference (`this::validate`, `Orders::upper`) passes a method
+        # as a value. The stream or callback that receives it calls that
+        # method, possibly later — the same "may call" edge a lambda body's call
+        # already gives its enclosing method.
+        return ["method_invocation", "method_reference"]
 
     def get_function_node_types(self) -> List[str]:
         """Return AST node types that represent function definitions in Java."""
@@ -32,6 +36,9 @@ class JavaParser(BaseLanguageParser):
         from the enclosing ``method_invocation``'s ``object``/``name`` fields
         instead; fall back to the node itself only when there is no invocation
         (keeps bare identifiers and ``field_access`` working).
+
+        A ``method_reference`` is also a call node, and its first child is the
+        receiver of ``recv::method`` — resolve it through the reference instead.
         """
         invocation = getattr(function_node, "parent", None)
         if invocation is not None and invocation.type == "method_invocation":
@@ -43,6 +50,8 @@ class JavaParser(BaseLanguageParser):
             if object_node is not None:
                 return f"{self._get_node_text_simple(object_node)}.{method_name}"
             return method_name
+        if invocation is not None and invocation.type == "method_reference":
+            return self._method_reference_call_name(invocation)
 
         if function_node.type == "identifier":
             return self._get_node_text_simple(function_node)
@@ -55,6 +64,30 @@ class JavaParser(BaseLanguageParser):
                 method_name = self._get_node_text_simple(method_name_node)
                 return f"{object_name}.{method_name}"
         return None
+
+    def _method_reference_call_name(self, reference_node: Any) -> Optional[str]:
+        """Name a method reference by the call it stands for.
+
+        ``recv::method`` has the children receiver, ``::``, and the method name
+        (``type_arguments`` can sit before the name of a generic method). The
+        resolver then needs no new rule: ``this::m``/``super::m`` name the same
+        method a bare ``m()`` call reaches, and ``Type::m``/``expr::m`` name the
+        dotted method the existing receiver resolution already handles.
+
+        ``Type::new`` names a constructor, not a method, and is not a call of a
+        declared method; leave it out rather than bind it to the class.
+        """
+        children = reference_node.children
+        if len(children) < 3:
+            return None
+        name_node = children[-1]
+        method_name = self._get_node_text_simple(name_node)
+        if name_node.type == "new":
+            return None
+        receiver = self._get_node_text_simple(children[0])
+        if receiver in ("this", "super"):
+            return method_name
+        return f"{receiver}.{method_name}"
 
     def extract_components(
         self, root_node: Any, source_code: bytes, file_path: Path
