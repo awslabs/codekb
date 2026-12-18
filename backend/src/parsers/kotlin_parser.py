@@ -37,6 +37,8 @@ class KotlinParser(BaseLanguageParser):
                 object_node = function_node.children[0]
                 method_name_node = function_node.children[2]
                 object_name = self._get_node_text_simple(object_node)
+                if object_name.endswith("!!"):
+                    object_name = object_name[:-2]  # o!!.m() resolves like o.m()
                 method_name = self._get_node_text_simple(method_name_node)
                 return f"{object_name}.{method_name}"
         return None

@@ -33,6 +33,7 @@ from .go_flow_support import (
     get_go_parameter_names,
 )
 from .kotlin_flow_support import (
+    extract_kotlin_field_types,
     extract_kotlin_parameter_types,
     extract_kotlin_assignment_type,
     get_kotlin_parameter_names,
@@ -690,6 +691,7 @@ class FlowAnalyzer(IFlowAnalyzer):
         dart_files_seen: Set[Tuple[Any, str]] = set()
         ts_files_seen: Set[Tuple[Any, str]] = set()
         java_files_seen: Set[Tuple[Any, str]] = set()
+        kotlin_files_seen: Set[Tuple[Any, str]] = set()
 
         for comp in all_components:
             if comp.language == "ruby":
@@ -754,6 +756,20 @@ class FlowAnalyzer(IFlowAnalyzer):
                     )
                 except Exception as e:
                     logger.debug(f"Failed to map Java field types in {comp.file_path}: {e}")
+                continue
+
+            if comp.language == "kotlin":
+                file_key = (comp.file_path, comp.language)
+                if file_key in kotlin_files_seen:
+                    continue
+                kotlin_files_seen.add(file_key)
+                try:
+                    syntax_tree = self._get_cached_syntax_tree(comp)
+                    self._extract_kotlin_field_assignments(
+                        syntax_tree, comp, component_lookup, methods_by_class_suffix
+                    )
+                except Exception as e:
+                    logger.debug(f"Failed to map Kotlin field types in {comp.file_path}: {e}")
                 continue
 
             if comp.type == ComponentType.METHOD and comp.get_simple_name() == "__init__":
@@ -931,6 +947,46 @@ class FlowAnalyzer(IFlowAnalyzer):
                 continue
             for caller in methods_by_class_suffix.get(declaring_class, ()):
                 if caller.language != "java" or caller.file_path != file_component.file_path:
+                    continue
+                for target_comp in targets:
+                    method = target_comp.get_simple_name()
+                    component_lookup[f"{caller.id}::{field}.{method}"] = target_comp.id
+                    component_lookup[f"{caller.id}::this.{field}.{method}"] = target_comp.id
+
+    def _extract_kotlin_field_assignments(
+        self,
+        root_node: Any,
+        file_component: Component,
+        component_lookup: Dict[str, str],
+        methods_by_class_suffix: Dict[str, List[Component]],
+    ) -> None:
+        """Register scoped ``<caller>::<prop>.<method>`` keys from Kotlin properties.
+
+        Kotlin calls a property receiver two ways: bare (``repo.count()``) and
+        through ``this`` (``this.repo.count()``). KotlinParser.extract_call_name
+        yields ``repo.count`` and ``this.repo.count`` respectively, so both key
+        shapes are registered. Scoped to the declaring class's own methods in
+        this file, never a bare key, exactly like Java/Dart/TypeScript.
+        """
+        for declaring_class, field, type_name in extract_kotlin_field_types(
+            root_node, self._get_node_text_simple
+        ):
+            targets = [
+                comp
+                for comp in methods_by_class_suffix.get(type_name, ())
+                if comp.language == "kotlin"
+            ]
+            local_targets = [
+                comp for comp in targets if comp.file_path == file_component.file_path
+            ]
+            if local_targets:
+                targets = local_targets
+            elif len({comp.file_path for comp in targets}) > 1:
+                continue
+            if not targets:
+                continue
+            for caller in methods_by_class_suffix.get(declaring_class, ()):
+                if caller.language != "kotlin" or caller.file_path != file_component.file_path:
                     continue
                 for target_comp in targets:
                     method = target_comp.get_simple_name()
