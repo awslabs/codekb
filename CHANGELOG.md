@@ -13,6 +13,17 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
+### Changed
+
+- **Breaking:** `CODEKB_ALLOWED_GIT_HOSTS` entries now match exactly. Before,
+  every entry also allowed all of its subdomains, so `example.com` allowed
+  `anything.example.com`. To allow subdomains, add a wildcard entry such as
+  `*.example.com`. It covers subdomains but not `example.com` itself, so list
+  both if you need both. Overly broad or malformed entries (`*`, `*.com`,
+  `git*.example.com`, a wildcard over an IP address) are ignored and logged as
+  warnings. If you relied on subdomains being allowed automatically, update
+  your allowlist before upgrading.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
