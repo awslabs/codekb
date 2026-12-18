@@ -759,9 +759,6 @@ class FlowAnalyzer(IFlowAnalyzer):
                 continue
 
             if comp.language == "kotlin":
-                # Once per file: a Kotlin property is typed at class level (a
-                # primary-constructor val/var or a body property), with no
-                # per-method involvement -- the same shape as Java.
                 file_key = (comp.file_path, comp.language)
                 if file_key in kotlin_files_seen:
                     continue
@@ -985,8 +982,6 @@ class FlowAnalyzer(IFlowAnalyzer):
             if local_targets:
                 targets = local_targets
             elif len({comp.file_path for comp in targets}) > 1:
-                # Ambiguous across files with no local declaration to prefer:
-                # register nothing rather than let build order pick a winner.
                 continue
             if not targets:
                 continue

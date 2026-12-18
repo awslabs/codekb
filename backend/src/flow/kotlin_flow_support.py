@@ -2,7 +2,6 @@
 
 from typing import Callable, Dict, List, Optional, Set, Tuple, Any
 
-# tree-sitter-kotlin node types for class-property type extraction.
 _CLASS_NODE_TYPES = frozenset({"class_declaration", "object_declaration"})
 _CLASS_BODY = "class_body"
 _PRIMARY_CONSTRUCTOR = "primary_constructor"
@@ -132,8 +131,6 @@ def extract_kotlin_field_types(
         results.append((class_name, prop, type_name))
 
     def simple_type(type_node: Optional[Any]) -> Optional[str]:
-        # Raw text of ``Repo`` / ``Repo?``; generics and qualified names fail
-        # the identifier test and are dropped.
         text = _kotlin_text(type_node, get_node_text_fn)
         text = text.rstrip("?") if text else None
         return text if text and text.isidentifier() else None
@@ -162,8 +159,6 @@ def extract_kotlin_field_types(
                         )
                         record(class_name, first_identifier(param), simple_type(type_node))
             elif child.type == _CLASS_BODY:
-                # Only this class's OWN body members: a nested class's
-                # properties live under its own class_body.
                 for member in child.children:
                     if member.type == _PROPERTY_DECLARATION:
                         visit_property(class_name, member)
@@ -174,8 +169,6 @@ def extract_kotlin_field_types(
         if text and text.isidentifier():
             record(class_name, name, text)
 
-    # Explicit stack rather than recursion: a deeply nested file could exhaust
-    # the interpreter's stack and drop every property-receiver edge in the file.
     stack = [root_node]
     while stack:
         current = stack.pop()

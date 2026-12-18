@@ -142,8 +142,6 @@ def test_same_file_type_wins_over_other_file_type(scheme):
     }
     edges, _ = _edges(files, scheme)
     assert ("Svc.go", "Repo.count") in edges
-    # `extra` exists only on the other file's Repo: the same-file Repo is
-    # the sole candidate, so it is not reachable.
     assert ("Svc.other", "Repo.extra") not in edges
 
 
@@ -204,8 +202,6 @@ def test_invoke_call_on_property_has_no_edge_to_the_property(scheme):
         "}\n"
     )
     edges, comps = _edges({"u.kt": src}, scheme)
-    # Known limit (separate issue): no edge, and in particular none onto the
-    # property component itself.
     assert not any(caller == "Ctl.f" for caller, _ in edges)
 
 
