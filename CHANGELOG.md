@@ -15,9 +15,10 @@ infrastructure together.
 
 ### Added
 
-- The CDK deploy passes `CODEKB_GIT_CREDENTIALS_PROVIDERS` and
-  `CODEKB_ALLOWED_GIT_HOSTS` from the deploy shell to the service, so a CDK
-  deployment can enable providers other than GitHub.
+- The CDK deploy passes `CODEKB_GIT_CREDENTIALS_PROVIDERS`,
+  `CODEKB_ALLOWED_GIT_HOSTS` and `CODEKB_AZURE_DEVOPS_ORGANIZATIONS` from the
+  deploy shell to the service, so a CDK deployment can enable providers other
+  than GitHub.
   `CODEKB_ALLOWED_GIT_HOSTS` replaces the stage profile's Git host allowlist.
 
 ## [1.2.1] - 2026-12-13
