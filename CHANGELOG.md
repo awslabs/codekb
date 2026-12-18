@@ -13,14 +13,6 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 
-### Fixed
-
-- Kotlin calls through a class property (`repo.count()` or `this.repo.count()`,
-  where `repo` is a primary-constructor `val`/`var` or a body property) now get
-  call-graph edges to the property's type, as Java, TypeScript and Dart already
-  do. `repo!!.count()` is resolved too. Calls to the property itself through
-  `operator fun invoke` (`useCase(request)`) still get no edge.
-
 ## [1.2.1] - 2026-12-13
 
 ### Added
