@@ -564,6 +564,7 @@ class ConfigurationManager(IConfigurationManager):
         # Per-user git credentials
         "CODEKB_GIT_CREDENTIALS_KMS_KEY_ARN": "gitcreds.kms_key_arn",
         "CODEKB_GIT_CREDENTIALS_PROVIDERS": "gitcreds.providers",
+        "CODEKB_AZURE_DEVOPS_ORGANIZATIONS": "gitcreds.azure_devops_organizations",
         # Optional custom (self-hosted) host per provider, as a full http(s) URL
         # with an optional port (e.g. https://github.example.com:8443).
         "CODEKB_GITHUB_CUSTOM_HOST": "gitcreds.github_custom_host",
