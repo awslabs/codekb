@@ -958,6 +958,10 @@ class KnowledgeBase:
         source_directory: Root directory that was analyzed
         components: All discovered components
         call_graph: Component call relationships
+        inheritance_graph: Python class inheritance as ``{subclass_id: [base_id, ...]}``.
+            Kept apart from ``call_graph`` because a subclass is not a caller; empty
+            for spaces stored before the field existed and for spaces without
+            Python classes.
         analysis_metadata: Metadata about the analysis process
         created_at: Timestamp when knowledge base was created
         version: Knowledge base format version
@@ -970,6 +974,7 @@ class KnowledgeBase:
     source_directory: Path
     components: List[Component] = field(default_factory=list)
     call_graph: Dict[str, List[str]] = field(default_factory=dict)
+    inheritance_graph: Dict[str, List[str]] = field(default_factory=dict)
     analysis_metadata: Dict[str, Any] = field(default_factory=dict)
     created_at: Optional[str] = None
     version: str = "1.0"
@@ -997,6 +1002,7 @@ class KnowledgeBase:
             "source_directory": str(self.source_directory),
             "components": [comp.to_dict() for comp in self.components],
             "call_graph": self.call_graph,
+            "inheritance_graph": self.inheritance_graph,
             "analysis_metadata": self.analysis_metadata,
             "created_at": self.created_at,
             "version": self.version,
@@ -1011,6 +1017,7 @@ class KnowledgeBase:
             source_directory=Path(data["source_directory"]),
             components=[Component.from_dict(comp) for comp in data.get("components", [])],
             call_graph=data.get("call_graph", {}),
+            inheritance_graph=data.get("inheritance_graph", {}),
             analysis_metadata=data.get("analysis_metadata", {}),
             created_at=data.get("created_at"),
             version=data.get("version", "1.0"),
