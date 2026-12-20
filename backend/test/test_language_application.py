@@ -33,6 +33,17 @@ def test_ja_resolves_to_japanese_instruction():
     assert d.instruction_line() == JA_LINE
 
 
+def test_ko_resolves_to_korean_instruction():
+    d = resolve_language_directive("ko")
+    assert d.resolved_language_code == "ko"
+    assert d.prompt_language_name == "Korean"
+    assert d.instruction_required is True
+    assert d.instruction_line() == "Write the output in Korean."
+    assert d.description_instruction_line() == (
+        "Write each description value in Korean; keep all JSON keys exactly as given."
+    )
+
+
 @pytest.mark.parametrize("value", ["en", None])
 def test_en_and_unset_need_no_instruction(value):
     d = resolve_language_directive(value)

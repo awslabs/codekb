@@ -26,6 +26,7 @@ import Popover from "@cloudscape-design/components/popover";
 import Icon from "@cloudscape-design/components/icon";
 import Badge from "@cloudscape-design/components/badge";
 import LanguagePills, { SUPPORTED_LANGUAGES } from "../components/LanguagePills";
+import DisabledTooltip from "../components/DisabledTooltip";
 import { api, SpaceSummary } from "../api/client";
 import {
   SUPPORTED_LANGUAGES as UI_SUPPORTED_LANGUAGES,
@@ -300,6 +301,7 @@ export default function CreateSpace() {
   const outputLanguage =
     pickedOutputLanguage ?? outputLanguageOptions.find((o) => o.value === uiLanguage) ?? outputLanguageOptions[0];
   const [omitLowBusinessRelevance, setOmitLowBusinessRelevance] = useState(false);
+  const [relevanceEnabled, setRelevanceEnabled] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   // Pre-submit duplicate re-check (drives the submit button spinner so the
   // fresh /spaces fetch doesn't look like a dead pause).
@@ -338,6 +340,9 @@ export default function CreateSpace() {
         setZipUploadEnabled(c.zip_upload_enabled);
         setAllowCredsInUrl(c.allow_credentials_in_git_url ?? false);
         setConnectionsEnabled((c.git_credential_providers ?? []).length > 0);
+        const relevanceAllowed = c.business_relevance_enabled ?? true;
+        setRelevanceEnabled(relevanceAllowed);
+        if (!relevanceAllowed) setOmitLowBusinessRelevance(false);
         if (!c.zip_upload_enabled) {
           setSourceType((prev) => (prev === "upload" ? "git" : prev));
         }
@@ -903,31 +908,11 @@ export default function CreateSpace() {
           <Container
             header={
               <Header variant="h2" description={t("createSpace.optionsDescription")}>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-                  <span>{t("createSpace.optionsHeader")}</span>
-                  <Badge color="blue">{t("createSpace.experimental")}</Badge>
-                </span>
+                {t("createSpace.optionsHeader")}
               </Header>
             }
           >
             <SpaceBetween size="m">
-              <FormField
-                description={
-                  <>
-                    {t("createSpace.relevancePrefix")}{" "}
-                    <Link onFollow={(e) => { e.preventDefault(); navigate("/docs#business-relevance"); }}>
-                      {t("createSpace.documentationLink")}
-                    </Link>{t("createSpace.relevanceSuffix")}
-                  </>
-                }
-              >
-                <Toggle
-                  checked={omitLowBusinessRelevance}
-                  onChange={({ detail }) => setOmitLowBusinessRelevance(detail.checked)}
-                >
-                  {t("createSpace.omitToggle")}
-                </Toggle>
-              </FormField>
               <FormField
                 label={t("spaceForm.outputLanguageLabel")}
                 description={t("spaceForm.outputLanguageDescription")}
@@ -943,6 +928,34 @@ export default function CreateSpace() {
                   options={outputLanguageOptions}
                   ariaLabel={t("spaceForm.outputLanguageLabel")}
                 />
+              </FormField>
+              <FormField
+                label={
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                    <span>{t("createSpace.relevanceLabel")}</span>
+                    <Badge color="blue">{t("createSpace.experimental")}</Badge>
+                  </span>
+                }
+                description={
+                  <>
+                    {t("createSpace.relevancePrefix")}{" "}
+                    <Link onFollow={(e) => { e.preventDefault(); navigate("/docs#business-relevance"); }}>
+                      {t("createSpace.documentationLink")}
+                    </Link>{t("createSpace.relevanceSuffix")}
+                  </>
+                }
+              >
+                <DisabledTooltip
+                  reason={relevanceEnabled ? undefined : t("createSpace.relevanceDisabled")}
+                >
+                  <Toggle
+                    checked={omitLowBusinessRelevance}
+                    disabled={!relevanceEnabled}
+                    onChange={({ detail }) => setOmitLowBusinessRelevance(detail.checked)}
+                  >
+                    {t("createSpace.omitToggle")}
+                  </Toggle>
+                </DisabledTooltip>
               </FormField>
             </SpaceBetween>
           </Container>

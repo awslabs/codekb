@@ -10,7 +10,7 @@
  */
 
 /** Supported language code (the allow-list element type). */
-export type LanguageCode = "en" | "ja";
+export type LanguageCode = "en" | "ja" | "ko";
 
 /** A supported-language entry used by the language selection UI. */
 export interface SupportedLanguage {
@@ -27,6 +27,7 @@ export interface SupportedLanguage {
 export const SUPPORTED_LANGUAGES: readonly SupportedLanguage[] = [
   { languageCode: "en", displayName: "English" },
   { languageCode: "ja", displayName: "日本語" },
+  { languageCode: "ko", displayName: "한국어" },
 ] as const;
 
 /**
