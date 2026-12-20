@@ -67,10 +67,12 @@ def _entry(root: Path, name: str, *, age_seconds: float = 3600, files: int = 2) 
     return path
 
 
-def _tarball(files: dict[str, str]) -> bytes:
+def _tarball(files: dict[str, str], *links: tarfile.TarInfo) -> bytes:
     """Build an in-memory ``.tar.gz`` shaped like an uploaded source archive."""
     buf = BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for link in links:
+            tar.addfile(link)
         for name, content in files.items():
             data = content.encode()
             info = tarfile.TarInfo(name=f"./{name}")
@@ -339,6 +341,37 @@ class TestHydration:
         assert (root / "main.py").read_text() == "print(1)\n"
         # The staging tarball must not be left behind holding disk.
         assert list(tmp_path.glob("*-source.tar.gz")) == []
+
+    @pytest.mark.parametrize("target", ["/etc/ssl/certs", "../shared"])
+    def test_skips_external_symlinks_and_keeps_local_sources(self, tmp_path, target):
+        external = tarfile.TarInfo("./external")
+        external.type = tarfile.SYMTYPE
+        external.linkname = target
+        internal = tarfile.TarInfo("./alias.py")
+        internal.type = tarfile.SYMTYPE
+        internal.linkname = "main.py"
+        archive = _tarball({"main.py": "print(1)\n"}, external, internal)
+
+        root = _provider(tmp_path, archive=archive).source_root("space-a")
+
+        assert not (root / "external").is_symlink()
+        assert (root / "alias.py").is_symlink()
+        assert (root / "alias.py").read_text() == "print(1)\n"
+
+    def test_rejects_external_hard_links(self, tmp_path):
+        link = tarfile.TarInfo("./hardlink")
+        link.type = tarfile.LNKTYPE
+        link.linkname = "../shared"
+        provider = _provider(tmp_path, archive=_tarball({}, link))
+
+        with pytest.raises(tarfile.LinkOutsideDestinationError):
+            provider.source_root("space-a")
+
+    def test_rejects_files_outside_the_cache_entry(self, tmp_path):
+        provider = _provider(tmp_path, archive=_tarball({"../outside.py": "pass"}))
+
+        with pytest.raises(tarfile.OutsideDestinationError):
+            provider.source_root("space-a")
 
     def test_a_hit_does_not_download_again(self, tmp_path):
         archive = _tarball({"main.py": "print(1)\n"})

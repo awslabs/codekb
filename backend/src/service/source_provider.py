@@ -161,6 +161,17 @@ def sweep_source_cache_scratch(root: Path | None = None) -> int:
     return reclaimed
 
 
+def _source_archive_filter(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
+    """A repository can track external symlinks without needing them to read its source."""
+    try:
+        return tarfile.data_filter(member, path)
+    except (tarfile.AbsoluteLinkError, tarfile.LinkOutsideDestinationError):
+        if not member.issym():
+            raise
+        logger.warning(f"Skipping external symlink in source archive: {member.name!r}")
+        return None
+
+
 class SourceCodeProvider:
     """Hydrates, serves, and bounds the local cache of extracted source trees.
 
@@ -669,7 +680,7 @@ class SourceCodeProvider:
 
             try:
                 with tarfile.open(archive_path, "r:gz") as tar:
-                    tar.extractall(path=local_path, filter="data")
+                    tar.extractall(path=local_path, filter=_source_archive_filter)
                     # Size the tree from the archive's own member table rather than
                     # walking the extracted files on disk again just for the warning.
                     extracted_bytes = sum(m.size for m in tar.getmembers() if m.isreg())
