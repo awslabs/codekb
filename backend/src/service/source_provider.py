@@ -350,11 +350,14 @@ class SourceCodeProvider:
         for attempt in (1, 2):
             root = self.source_root(space_id)
             target = self.resolve_within(root, rel_path)
+            # target is resolved, so children are only relative to the resolved root;
+            # the cache root itself can sit behind a symlink (/tmp on macOS).
+            resolved_root = root.resolve()
             try:
                 if not target.is_dir():
                     raise NotADirectoryError(f"not a directory in space '{space_id}': {rel_path}")
                 return [
-                    (str(child.relative_to(root)), child.is_dir())
+                    (str(child.relative_to(resolved_root)), child.is_dir())
                     for child in sorted(target.iterdir())
                     if not child.name.startswith(".")
                 ]
