@@ -17,6 +17,11 @@ infrastructure together.
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
 
+### Added
+
+- A favicon and an Apple touch icon for the web app (a hexagon with a centre node on a navy tile,
+  with a light outline so it also shows on dark browser tabs). Nothing to configure.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
