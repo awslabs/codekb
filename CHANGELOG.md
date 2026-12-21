@@ -17,6 +17,32 @@ infrastructure together.
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
 
+### Fixed
+
+- The call graph depended on the order in which the file system listed files,
+  so the same repository could get different call edges on two machines, and a
+  refresh could differ from a full index. Files and components are now read in
+  path and line order, so a call that could match several components with the
+  same name links to the same component in every run (#29).
+- A function or variable nested in an overloaded function or method (such as a
+  Python `@overload` implementation or a property setter) kept a parent id
+  that no component had after the overloads got distinct ids, so a call to it
+  from that definition could link to another component with the same name. It
+  now points at the definition that holds it. V2 spaces only (#29).
+- A bare call such as `cls()` or `cb()` could link to a local variable or a
+  nested function of another function, also in another file or language. Such
+  a local is now visible only in its own function and in the functions nested
+  in it, at any depth, but not in the methods of a class defined in it (#29).
+- In Python code, `self.x()` linked to the last indexed method named `x` in
+  any class, also in another language, and the target changed with the file
+  order. `cls.x()` and `super().x()` calls had no edge, and a call to a
+  builtin such as `len()` could link to a function with that name. These calls
+  now follow Python's rules: `self`, `cls` and `super()` go through the
+  caller's class and its bases in method resolution order, and a bare name
+  goes through the enclosing functions, the module and its imports. When a
+  base class outside the repository comes before the method in that order, the
+  call gets no edge (#29).
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
