@@ -7,7 +7,13 @@ import pytest
 from src.analysis.repo_business_context_extractor import RepoBusinessContextExtractor
 from src.core.llm_settings import LlmSettings, Workload
 from src.core.models import Component, ComponentAttributes, ComponentType, Visibility
-from test.bedrock_fakes import FakeBedrockClient, anthropic_body
+from src.core.token_usage import TokenUsage
+from test.bedrock_fakes import (
+    CapturingBedrockClient,
+    FakeBedrockClient,
+    anthropic_body,
+    openai_body,
+)
 
 
 def _component(
@@ -178,8 +184,6 @@ class TestRepoBusinessContextExtractorLlmSettings:
         assert e._llm.max_tokens == 2048
 
     def test_thinking_is_sent(self):
-        from test.bedrock_fakes import CapturingBedrockClient
-
         client = CapturingBedrockClient(anthropic_body("{}"))
         e = self._extractor(client, thinking="between_tools")
 
@@ -208,3 +212,19 @@ class TestRepoBusinessContextExtractorLlmSettings:
 
         with pytest.raises(ValueError, match="CODEKB_BUSINESS_CONTEXT_MAX_TOKENS"):
             e._call_bedrock("INSTRUCTION", "repo metadata")
+
+    def test_ergo_uses_openai_response_format(self):
+        client = CapturingBedrockClient(
+            openai_body("{}", usage={"prompt_tokens": 20, "completion_tokens": 5})
+        )
+        e = self._extractor(client)
+        e._llm = LlmSettings(
+            Workload.BUSINESS_CONTEXT,
+            model_id="us.amazon.ergo-1.0",
+            max_tokens=8192,
+        )
+        e.token_usage = TokenUsage()
+
+        assert e._call_bedrock("INSTRUCTION", "repo metadata") == "{}"
+        assert "anthropic_version" not in client.sent_body()
+        assert e.token_usage.totals() == {"input": 20, "output": 5, "total": 25}

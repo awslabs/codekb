@@ -41,6 +41,18 @@ MODEL_DEFAULT = "model_default"
 
 # Legacy extended thinking needs room for the answer above the thinking budget.
 _ENABLED_ANSWER_HEADROOM = 1024
+_ERGO_MIN_OUTPUT_TOKENS = 8192
+
+
+def is_openai_invoke_model(model_id: str) -> bool:
+    """Whether ``InvokeModel`` uses the OpenAI-compatible wire format."""
+    normalized = model_id.lower()
+    return "qwen" in normalized or is_ergo_model(normalized)
+
+
+def is_ergo_model(model_id: str) -> bool:
+    """Whether the model is an Amazon Ergo inference profile."""
+    return "amazon.ergo-" in model_id.lower()
 
 
 class Workload(Enum):
@@ -235,6 +247,17 @@ def resolve(workload: Workload) -> LlmSettings:
             f"thinking 'enabled' for the {workload.value} workload needs "
             f"llm.workloads.{workload.value}.budget_tokens"
         )
+    if is_ergo_model(str(values["model_id"] or "")):
+        if max_tokens < _ERGO_MIN_OUTPUT_TOKENS:
+            raise ConfigurationError(
+                f"{_setting_name(workload, 'max_tokens', sources['max_tokens'])} must be at "
+                f"least {_ERGO_MIN_OUTPUT_TOKENS} for Amazon Ergo, got {max_tokens}"
+            )
+        if values["thinking"] != MODEL_DEFAULT:
+            raise ConfigurationError(
+                f"{_setting_name(workload, 'thinking', sources['thinking'])} must be "
+                f"{MODEL_DEFAULT!r} for Amazon Ergo; use effort to control its always-on reasoning"
+            )
 
     return LlmSettings(
         workload=workload,
@@ -273,6 +296,23 @@ def anthropic_request_fields(settings: LlmSettings) -> Dict[str, Any]:
     return fields
 
 
+def invoke_model_request(settings: LlmSettings, content: str) -> Dict[str, Any]:
+    """Build the provider-specific Bedrock ``InvokeModel`` request body."""
+    if is_ergo_model(settings.model_id):
+        request: Dict[str, Any] = {
+            "messages": [{"role": "user", "content": content}],
+            "max_tokens": settings.max_tokens,
+        }
+        if settings.effort is not None:
+            request["reasoning_effort"] = settings.effort
+        return request
+    return {
+        "anthropic_version": "bedrock-2023-05-31",
+        **anthropic_request_fields(settings),
+        "messages": [{"role": "user", "content": content}],
+    }
+
+
 def strands_model_kwargs(settings: LlmSettings) -> Dict[str, Any]:
     """Keyword arguments for a Strands ``BedrockModel`` (Converse API).
 
@@ -294,7 +334,10 @@ def strands_model_kwargs(settings: LlmSettings) -> Dict[str, Any]:
             read_timeout=int(require_config("llm.providers.bedrock.read_timeout"))
         ),
     }
-    if fields:
+    if is_ergo_model(settings.model_id):
+        if settings.effort is not None:
+            kwargs["additional_request_fields"] = {"reasoning_effort": settings.effort}
+    elif fields:
         kwargs["additional_request_fields"] = fields
     return kwargs
 

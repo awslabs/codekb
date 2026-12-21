@@ -322,6 +322,7 @@ GUARDRAIL_POLICY_STMTS=$(cat <<GUARDRAIL_POLICY
       "Resource": [
         "arn:aws:bedrock:*::foundation-model/anthropic.claude-*",
         "arn:aws:bedrock:*::foundation-model/qwen.*",
+        "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0",
         "arn:aws:bedrock:*:${CODEKB_AWS_ACCOUNT_ID}:inference-profile/*",
         "arn:aws:bedrock:*:*:inference-profile/apac.*",
         "arn:aws:bedrock:*:*:inference-profile/eu.*",
@@ -390,7 +391,9 @@ cat > "${POLICY_FILE}" << POLICY
       "Resource": [
         "arn:aws:bedrock:*::foundation-model/anthropic.*",
         "arn:aws:bedrock:*::foundation-model/amazon.titan-embed-text-v2*",
-        "arn:aws:bedrock:*:${CODEKB_AWS_ACCOUNT_ID}:inference-profile/*.anthropic.*"
+        "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0",
+        "arn:aws:bedrock:*:${CODEKB_AWS_ACCOUNT_ID}:inference-profile/*.anthropic.*",
+        "arn:aws:bedrock:*:${CODEKB_AWS_ACCOUNT_ID}:inference-profile/us.amazon.ergo-1.0"
       ]
     },
     {
