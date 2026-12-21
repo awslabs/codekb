@@ -17,6 +17,11 @@ infrastructure together.
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
 
+### Added
+
+- The Codebase tab shows whether low-business-relevance components were set to
+  be omitted from AI summarization when the space was created.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added

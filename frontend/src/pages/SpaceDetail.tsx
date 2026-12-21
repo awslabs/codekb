@@ -1180,6 +1180,17 @@ export default function SpaceDetail() {
                 />
               )}
 
+              <Container header={<Header variant="h2">{t("createSpace.optionsHeader")}</Header>}>
+                <KeyValuePairs items={[{
+                  label: t("createSpace.omitToggle"),
+                  value: status?.omit_low_business_relevance === true
+                    ? t("spaceDetail.analysisOptionOn")
+                    : status?.omit_low_business_relevance === false
+                      ? t("spaceDetail.analysisOptionOff")
+                      : t("spaceDetail.analysisOptionNotRecorded"),
+                }]} />
+              </Container>
+
               {/* Exclusion patterns (fixed when the space was created) */}
               <ExpandableSection variant="container" headerText={t("spaceDetail.exclusionPatterns")}
                 headerCounter={`(${(space!.exclude_patterns ?? []).length})`}
