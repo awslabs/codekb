@@ -17,6 +17,11 @@ infrastructure together.
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
 
+### Added
+
+- Offline [summarization cost estimate](docs/faq.md#can-i-estimate-summarization-cost-before-indexing)
+  for a local checkout, with optional user-supplied model prices.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
