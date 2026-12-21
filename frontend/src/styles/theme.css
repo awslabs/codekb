@@ -1,0 +1,47 @@
+/*
+ * App colours that adapt to the colour mode. Light values are on :root; Cloudscape's
+ * applyMode() puts the `awsui-dark-mode` class on <body> for dark. The values match
+ * Cloudscape's own light and dark palette.
+ *
+ * These are our own variables on purpose: Cloudscape publishes its design tokens under
+ * hashed names (for example --color-text-body-secondary-yna5sb) that change between
+ * releases, so a plain var(--color-text-body-secondary, #fallback) never resolves and
+ * always falls back to the light value.
+ */
+:root {
+  --kb-surface: #ffffff;
+  --kb-surface-subtle: #f4f4f4;
+  --kb-surface-hover: #ebebf0;
+  --kb-border: #e9ebed;
+  --kb-border-subtle: #eaecef;
+  --kb-text: #0f141a;
+  --kb-text-body: #414d5c;
+  --kb-text-secondary: #5f6b7a;
+  --kb-link: #0972d3;
+  --kb-success: #1d8102;
+  --kb-error: #d91515;
+  --kb-error-bg: #fdf3f1;
+  --kb-error-border: #f0c2bb;
+  --kb-focus: #0972d3;
+  --kb-selected-bg: #e9f3ff;
+  --kb-accent-lift: 0%; /* how much white to mix into accent-coloured text */
+}
+
+.awsui-dark-mode {
+  --kb-surface: #161d26;
+  --kb-surface-subtle: #232b37;
+  --kb-surface-hover: #333843;
+  --kb-border: #424650;
+  --kb-border-subtle: #232b37;
+  --kb-text: #ebebf0;
+  --kb-text-body: #c6c6cd;
+  --kb-text-secondary: #a4a9b3;
+  --kb-link: #42b4ff;
+  --kb-success: #2bb534;
+  --kb-error: #ff7a7a;
+  --kb-error-bg: #1f0000;
+  --kb-error-border: #ff7a7a;
+  --kb-focus: #42b4ff;
+  --kb-selected-bg: #0f2a47;
+  --kb-accent-lift: 45%;
+}

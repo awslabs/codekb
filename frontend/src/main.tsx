@@ -2,8 +2,12 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@cloudscape-design/global-styles/index.css";
+import "./styles/theme.css";
 import App from "./App";
 import { I18nProvider } from "./i18n/I18nProvider";
+import { initColorMode } from "./hooks/useColorMode";
+
+initColorMode();
 
 const queryClient = new QueryClient({
   defaultOptions: {

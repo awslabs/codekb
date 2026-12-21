@@ -2,6 +2,7 @@ import { useMemo, useState, useRef, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { SpaceSummary, Hyperspace } from "../api/client";
+import { useIsDark } from "../hooks/useColorMode";
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -144,6 +145,13 @@ const CELL_COLORS = [
   { bg: "#dbeafe", border: "#7dd3fc", text: "#0c4a6e" },
 ];
 
+/** Dark-mode cell colours: a translucent wash of the border colour, with the light fill as text. */
+function darkCell(c: { bg: string; border: string; text: string }) {
+  const n = Number.parseInt(c.border.slice(1), 16);
+  const rgb = `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`;
+  return { bg: `rgba(${rgb},0.22)`, border: c.border, text: c.bg };
+}
+
 const GROUP_COLORS = [
   { bg: "rgba(9,114,211,0.06)", border: "#539fe5" },
   { bg: "rgba(29,129,2,0.06)", border: "#4ea83b" },
@@ -254,6 +262,7 @@ const CHART_W = 1200;
 const CHART_H = 700;
 
 export default function TreemapChart({ spaces, hyperspaces, hint }: TreemapChartProps) {
+  const isDark = useIsDark();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [tooltip, setTooltip] = useState<{ x: number; y: number; text: string } | null>(null);
@@ -279,16 +288,18 @@ export default function TreemapChart({ spaces, hyperspaces, hint }: TreemapChart
         ref={containerRef}
         style={{
           position: "relative",
-          background: "linear-gradient(135deg, #f8f9fb 0%, #eef1f6 100%)",
+          background: isDark
+            ? "linear-gradient(135deg, #161d26 0%, #0f151d 100%)"
+            : "linear-gradient(135deg, #f8f9fb 0%, #eef1f6 100%)",
           borderRadius: 16,
-          border: "1px solid #d5dbdb",
+          border: "1px solid var(--kb-border)",
           overflow: "hidden",
         }}
       >
         {hint && (
           <div style={{
             position: "absolute", top: 10, right: 14, fontSize: 12, fontStyle: "italic",
-            color: "#5f6b7a", fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+            color: "var(--kb-text-secondary)", fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
             pointerEvents: "none", zIndex: 5,
           }}>
             {hint}
@@ -332,7 +343,8 @@ export default function TreemapChart({ spaces, hyperspaces, hint }: TreemapChart
 
           {/* Space cells */}
           {cells.map((cell, idx) => {
-            const palette = CELL_COLORS[idx % CELL_COLORS.length];
+            const base = CELL_COLORS[idx % CELL_COLORS.length];
+            const palette = isDark ? darkCell(base) : base;
             const minDim = Math.min(cell.w, cell.h);
             // Below these sizes a label is just noise; the hover tooltip
             // (wired on every cell's <g>) carries the full name + count instead.

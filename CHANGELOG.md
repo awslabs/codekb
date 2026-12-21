@@ -17,6 +17,15 @@ infrastructure together.
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
 
+### Added
+
+- **Dark mode.** A "Theme" menu in the top navigation, next to the language
+  switcher, switches the web app between System default, Light and Dark. The
+  choice is remembered in the browser; System default follows the operating
+  system and changes with it. The charts, Mermaid diagrams, language pills, cards
+  on the User Guide page and markdown now follow the mode too. Nothing to
+  configure.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
