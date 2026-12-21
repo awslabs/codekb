@@ -5,7 +5,7 @@ Controls in validate_git_url:
   and plaintext transports.
 - Host allowlist (CODEKB_ALLOWED_GIT_HOSTS) — FAIL-CLOSED and REQUIRED. With no
   allowlist configured, every host is rejected. Otherwise the host must match an
-  entry exactly or be a dotted subdomain.
+  entry exactly, or be a subdomain of an explicit '*.' wildcard entry.
 - Post-resolution address guard — the allowlisted host is resolved and the URL
   is rejected if it lands on a private, loopback or link-local/metadata address
   (CODEKB_ALLOW_PRIVATE_GIT_ADDRESSES opts private/loopback back in).
@@ -29,6 +29,7 @@ from src.service.codekb_service import (
     _GIT_SUBPROCESS_ENV,
     _blocked_address_category,
     _embedded_url_token,
+    _allowed_git_hosts,
     _host_in_allowlist,
     _resolve_host_addresses,
     lookup_repo_visibility,
@@ -217,9 +218,47 @@ class TestHostAllowlist:
         monkeypatch.setenv("CODEKB_ALLOWED_GIT_HOSTS", "github.com")
         assert validate_git_url("https://github.com/org/repo.git")
 
-    def test_subdomain_of_allowlisted_host_passes(self, monkeypatch):
+    def test_plain_entry_does_not_admit_subdomains(self, monkeypatch):
+        """A plain entry is exact: 'example.org' must not admit git.example.org."""
         monkeypatch.setenv("CODEKB_ALLOWED_GIT_HOSTS", "example.org")
+        with pytest.raises(ServiceError, match="not in the allowed Git hosts list"):
+            validate_git_url("https://git.example.org/pkg/repo.git")
+
+    def test_wildcard_entry_admits_subdomains(self, monkeypatch):
+        monkeypatch.setenv("CODEKB_ALLOWED_GIT_HOSTS", "*.example.org")
         assert validate_git_url("https://git.example.org/pkg/repo.git")
+        assert validate_git_url("https://a.b.example.org/pkg/repo.git")
+
+    def test_wildcard_entry_does_not_admit_apex(self, monkeypatch):
+        monkeypatch.setenv("CODEKB_ALLOWED_GIT_HOSTS", "*.example.org")
+        with pytest.raises(ServiceError, match="not in the allowed Git hosts list"):
+            validate_git_url("https://example.org/pkg/repo.git")
+
+    def test_apex_and_wildcard_together(self, monkeypatch):
+        monkeypatch.setenv("CODEKB_ALLOWED_GIT_HOSTS", "example.org *.example.org")
+        assert validate_git_url("https://example.org/pkg/repo.git")
+        assert validate_git_url("https://git.example.org/pkg/repo.git")
+
+    def test_wildcard_lookalike_suffix_is_rejected(self, monkeypatch):
+        monkeypatch.setenv("CODEKB_ALLOWED_GIT_HOSTS", "*.example.org")
+        with pytest.raises(ServiceError, match="not in the allowed Git hosts list"):
+            validate_git_url("https://evilexample.org/org/repo.git")
+
+    @pytest.mark.parametrize(
+        "entry", ["*", "*.", "*.org", "git*.example.org", "a.*.example.org", "*.*.example.org",
+                  "*..example.org", "*.0.1.50", "*.10.0.1.50"],
+    )
+    def test_malformed_wildcard_entries_are_dropped(self, monkeypatch, entry):
+        """Overly broad or malformed wildcards are ignored (fail-closed)."""
+        monkeypatch.setenv("CODEKB_ALLOWED_GIT_HOSTS", entry)
+        assert _allowed_git_hosts() == frozenset()
+        with pytest.raises(ServiceError, match="No Git hosts are permitted"):
+            validate_git_url("https://git.example.org/org/repo.git")
+
+    def test_malformed_entry_does_not_drop_valid_ones(self, monkeypatch):
+        monkeypatch.setenv("CODEKB_ALLOWED_GIT_HOSTS", "*, github.com, *.com")
+        assert _allowed_git_hosts() == frozenset({"github.com"})
+        assert validate_git_url("https://github.com/org/repo.git")
 
     def test_allowlist_accepts_comma_or_whitespace_separators(self, monkeypatch):
         monkeypatch.setenv("CODEKB_ALLOWED_GIT_HOSTS", "git.example.org, github.com  gitlab.com")
@@ -242,11 +281,20 @@ class TestHostAllowlist:
             validate_git_url("https://169.254.169.254/latest/meta-data/")
 
     def test_host_in_allowlist_helper(self):
-        allow = frozenset({"example.org", "github.com"})
+        allow = frozenset({"example.org", "github.com", "*.corp.example"})
         assert _host_in_allowlist("github.com", allow)
-        assert _host_in_allowlist("git.example.org", allow)
+        assert _host_in_allowlist("GitHub.com", allow)
+        assert _host_in_allowlist("example.org", allow)
+        assert not _host_in_allowlist("git.example.org", allow)
         assert not _host_in_allowlist("evilexample.org", allow)
         assert not _host_in_allowlist("gitlab.com", allow)
+        assert _host_in_allowlist("git.corp.example", allow)
+        assert not _host_in_allowlist("corp.example", allow)
+        assert not _host_in_allowlist("evilcorp.example", allow)
+
+    def test_ip_literal_matches_exactly_only(self):
+        assert not _host_in_allowlist("10.0.1.50", frozenset({"*.0.1.50"}))
+        assert _host_in_allowlist("10.0.1.50", frozenset({"10.0.1.50"}))
 
 
 class TestSubprocessEnvHardening:

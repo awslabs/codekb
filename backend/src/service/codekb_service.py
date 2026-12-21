@@ -8,6 +8,7 @@ Used by:
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import json
 import ntpath
@@ -123,11 +124,63 @@ def _allowed_git_hosts() -> frozenset[str]:
 
     Empty when unset. validate_git_url treats an empty allowlist as fail-closed
     (reject every host), not as "no restriction". Hosts are lowercased; commas
-    and whitespace both act as separators.
+    and whitespace both act as separators. Malformed entries are dropped (see
+    _parse_allowed_git_hosts), so a typo narrows the allowlist, never widens it.
     """
-    raw = os.environ.get(_ALLOWED_GIT_HOSTS_ENV, "")
-    tokens = raw.replace(",", " ").split()
-    return frozenset(t.strip().lower() for t in tokens if t.strip())
+    return _parse_allowed_git_hosts(os.environ.get(_ALLOWED_GIT_HOSTS_ENV, ""))
+
+
+# Wildcard entry prefix. "*.example.com" permits any subdomain of example.com
+# (git.example.com, a.b.example.com) but NOT example.com itself.
+_WILDCARD_PREFIX = "*."
+
+
+@functools.lru_cache(maxsize=8)
+def _parse_allowed_git_hosts(raw: str) -> frozenset[str]:
+    """Parse and sanitise a raw allowlist string. Cached so a bad entry is
+    logged once per distinct value rather than on every request.
+
+    Accepted entries:
+      - an exact host name or IP literal (``github.com``, ``10.0.1.50``) —
+        matches that host only, never its subdomains;
+      - a leftmost-label wildcard (``*.example.com``) — matches subdomains only.
+
+    Dropped (with a warning): any other use of ``*`` (``*``, ``git*.com``,
+    ``a.*.com``), a wildcard over a single label (``*.com``), and a wildcard
+    over an IP literal. Such entries would be too broad or meaningless.
+    """
+    entries: set[str] = set()
+    for token in raw.replace(",", " ").split():
+        entry = token.strip().lower()
+        if not entry:
+            continue
+        reason = _invalid_allowlist_entry_reason(entry)
+        if reason:
+            logger.warning(
+                "Ignoring %s entry %r: %s.", _ALLOWED_GIT_HOSTS_ENV, entry, reason
+            )
+            continue
+        entries.add(entry)
+    return frozenset(entries)
+
+
+def _invalid_allowlist_entry_reason(entry: str) -> str | None:
+    """Why ``entry`` is not a usable allowlist entry, or None if it is."""
+    if entry.startswith(_WILDCARD_PREFIX):
+        suffix = entry[len(_WILDCARD_PREFIX):]
+        if "*" in suffix:
+            return "'*' is only allowed once, as the leftmost label ('*.example.com')"
+        labels = suffix.split(".")
+        if any(not label for label in labels):
+            return "empty label"
+        if len(labels) < 2:
+            return "a wildcard must cover at least two labels ('*.example.com', not '*.com')"
+        if _as_ip_address(suffix) is not None or all(label.isdigit() for label in labels):
+            return "a wildcard cannot be applied to an IP address"
+        return None
+    if "*" in entry:
+        return "'*' is only allowed as the leftmost label ('*.example.com')"
+    return None
 
 
 def allowed_git_hosts() -> list[str]:
@@ -180,9 +233,18 @@ def git_private_addresses_allowed() -> bool:
 
 
 def _host_in_allowlist(hostname: str, allowlist: frozenset[str]) -> bool:
-    """True if hostname equals, or is a dotted subdomain of, an allowlisted host."""
+    """True if hostname exactly equals an entry, or is a subdomain of a
+    ``*.``-wildcard entry. A plain entry never admits its subdomains, and an IP
+    literal only ever matches exactly."""
     host = hostname.lower()
-    return any(host == allowed or host.endswith("." + allowed) for allowed in allowlist)
+    if host in allowlist:
+        return True
+    if _as_ip_address(host) is not None:
+        return False
+    return any(
+        entry.startswith(_WILDCARD_PREFIX) and host.endswith(entry[1:])
+        for entry in allowlist
+    )
 
 
 def _as_ip_address(host: str) -> _IpAddress | None:
@@ -282,7 +344,7 @@ def _assert_git_host_resolves_safely(hostname: str, allowlist: frozenset[str]) -
     """Post-resolution SSRF guard: reject a host that lands on an internal address.
 
     The host allowlist matches on name only, so an allowlisted name — or a
-    dotted subdomain of one, or any name whose DNS answer an attacker can
+    subdomain admitted by a wildcard entry, or any name whose DNS answer an attacker can
     influence — can still resolve to a private, loopback or cloud-metadata
     address. This resolves the host and rejects those before git is invoked.
 
@@ -292,8 +354,7 @@ def _assert_git_host_resolves_safely(hostname: str, allowlist: frozenset[str]) -
     on a private VPC address is allowed. It is NOT a skip of the always-blocked
     gates: link-local/metadata, multicast, reserved and unspecified addresses
     stay rejected even when the literal is on the allowlist, matching the
-    documented guarantee. Every other host (including an IP literal reached only
-    via a subdomain-style allowlist match) is resolved and classified.
+    documented guarantee. Every other host is resolved and classified.
 
     Raises ServiceError if any resolved address is in a disallowed range.
     """
@@ -332,7 +393,8 @@ def validate_git_url(git_url: str) -> str:
     1. Scheme allowlist (https/ssh) — blocks ext:: RCE, file:// reads, plaintext.
     2. Host allowlist (CODEKB_ALLOWED_GIT_HOSTS) — FAIL-CLOSED and REQUIRED. With
        no allowlist configured, every host is rejected. Otherwise the host must
-       match an entry exactly or be a dotted subdomain.
+       match an entry exactly, or be a subdomain of an explicit ``*.`` wildcard
+       entry (``*.example.com``). Plain entries never admit subdomains.
     3. Post-resolution address guard — the host is resolved and the URL is
        rejected if it lands on a private, loopback or link-local/metadata
        address. The name-only allowlist cannot see this: an allowlisted name (or

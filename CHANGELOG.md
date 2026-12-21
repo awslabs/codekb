@@ -17,6 +17,17 @@ infrastructure together.
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
 
+### Changed
+
+- **Breaking:** `CODEKB_ALLOWED_GIT_HOSTS` entries now match exactly. Before,
+  every entry also allowed all of its subdomains, so `example.com` allowed
+  `anything.example.com`. To allow subdomains, add a wildcard entry such as
+  `*.example.com`. It covers subdomains but not `example.com` itself, so list
+  both if you need both. Overly broad or malformed entries (`*`, `*.com`,
+  `git*.example.com`, a wildcard over an IP address) are ignored and logged as
+  warnings. If you relied on subdomains being allowed automatically, update
+  your allowlist before upgrading.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added

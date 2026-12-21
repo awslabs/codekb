@@ -104,7 +104,8 @@ calls to:
 - AWS: S3, S3 Vectors, Bedrock, KMS, Cognito, and CloudWatch Logs if you export
   logs there. A cross-region inference profile (for example `us.`) can serve a
   request from another region in the same geography.
-- The Git hosts in `CODEKB_ALLOWED_GIT_HOSTS`, to clone.
+- The Git hosts in `CODEKB_ALLOWED_GIT_HOSTS`, to clone. Each entry matches one
+  host exactly; subdomains are allowed only by an explicit `*.example.com` entry.
 - The Git provider's API (`api.github.com`, `gitlab.com`, `api.bitbucket.org`, or
   your `CODEKB_*_CUSTOM_HOST`), to check repository visibility and permissions and
   to validate saved tokens.
