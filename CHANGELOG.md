@@ -17,6 +17,26 @@ infrastructure together.
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
 
+### Added
+
+- Azure DevOps Services as a git credentials provider (`azure_devops`). Users
+  add their organizations on the Git credentials page, each with its own
+  organization-scoped personal access token (Code (Read)), and a repository
+  uses the token for the organization in its URL. A token is only sent to its
+  own organization. `CODEKB_AZURE_DEVOPS_ORGANIZATIONS` optionally limits which
+  organizations users can add. Visibility is read from the project, and
+  maintainer actions map to the Edit policies and Manage permissions repository
+  permissions. The Clone dialog URL and the short `/{org}/_git/{repo}` form are
+  both accepted. Azure DevOps Server and SSH URLs are not supported.
+
+### Fixed
+
+- Creating a space from a private repository was refused for up to 4 hours
+  (`CODEKB_AUTHZ_REPO_CACHE_TTL_HOURS`) when the repository was created or
+  shared with the user after their permissions were cached. Create now asks the
+  git provider again before refusing, unless the cached permissions are under a
+  minute old. Reads of existing spaces still use the cache.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added

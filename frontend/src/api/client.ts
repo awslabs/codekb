@@ -387,6 +387,8 @@ export interface GitCredential {
   username: string;
   /** "connected" | "expired" (the provider rejected the token). */
   status?: string;
+  /** Azure DevOps organization the token was saved for. */
+  organization?: string;
 }
 
 /** Result of saving or testing a git credential. */
@@ -394,6 +396,7 @@ export interface GitCredentialStatus {
   provider: string;
   username: string;
   status: string;
+  organization?: string;
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
@@ -575,15 +578,18 @@ export const api = {
   // never returned by the API.
   listGitCredentials: () => request<GitCredential[]>("/user-profile/gitcreds"),
 
-  saveGitCredential: (provider: string, payload: { username: string; token: string }) =>
-    request<GitCredentialStatus>(`/user-profile/gitcreds/${provider}`, {
+  saveGitCredential: (
+    provider: string,
+    payload: { username: string; token: string; organization?: string },
+  ) =>
+    request<GitCredentialStatus>(`/user-profile/gitcreds/${encodeURIComponent(provider)}`, {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
 
   testGitCredential: (provider: string) =>
-    request<GitCredentialStatus>(`/user-profile/gitcreds/${provider}/test`, { method: "POST" }),
+    request<GitCredentialStatus>(`/user-profile/gitcreds/${encodeURIComponent(provider)}/test`, { method: "POST" }),
 
   deleteGitCredential: (provider: string) =>
-    request<Record<string, any>>(`/user-profile/gitcreds/${provider}`, { method: "DELETE" }),
+    request<Record<string, any>>(`/user-profile/gitcreds/${encodeURIComponent(provider)}`, { method: "DELETE" }),
 };
