@@ -1,120 +1,107 @@
-"""Shared fakes for Bedrock ``InvokeModel`` responses.
+"""Shared fakes for Bedrock ``Converse`` responses.
 
-The Anthropic Messages API returns content as a list of *typed* blocks::
+Converse returns the answer as a list of content blocks keyed by kind::
 
-    {"content": [{"type": "text", "text": "..."}], "usage": {...}}
+    {"output": {"message": {"role": "assistant", "content": [{"text": "..."}]}},
+     "stopReason": "end_turn", "usage": {...}}
 
 Both production call sites — ``TopDownSummarizer._call_bedrock`` and
-``RepoBusinessContextExtractor._call_bedrock`` — select the answer by filtering
-on ``block.get("type") == "text"``. That filter is deliberate: it is what lets
-them skip the leading ``thinking`` block emitted when extended reasoning is
-enabled (``llm.workloads.<workload>.thinking``).
+``RepoBusinessContextExtractor._call_bedrock`` — select the answer as the first
+block with a ``"text"`` key. That is deliberate: a reasoning model may emit a
+``reasoningContent`` block before the answer, and whether it does varies from
+call to call.
 
 Building the shape here, once, keeps fixtures from drifting away from the real
-wire format. Fixtures that omitted ``"type"`` silently broke seven tests once
-already; if you find yourself hand-writing a ``{"content": [...]}`` literal in a
-test, use :func:`anthropic_body` instead.
+wire format. If you find yourself hand-writing an ``{"output": ...}`` literal in
+a test, use :func:`converse_response` instead.
 """
 
 from __future__ import annotations
 
-import json
+import copy
 from typing import Any
 
 
-def anthropic_body(
+def converse_response(
     text: str | None = None,
     *,
     usage: dict[str, int] | None = None,
-    thinking: str | None = None,
+    reasoning: str | None = None,
+    stop_reason: str = "end_turn",
 ) -> dict[str, Any]:
-    """Build an Anthropic ``InvokeModel`` response body.
+    """Build a boto3 ``converse`` response.
 
     Args:
         text: Content for the ``text`` block. Pass ``None`` to build a response
             with no text block at all, which production code must reject.
         usage: Optional token usage, e.g.
-            ``{"input_tokens": 1000, "output_tokens": 200}``. Omitted entirely
+            ``{"inputTokens": 1000, "outputTokens": 200}``. Omitted entirely
             when ``None``, matching responses that carry no usage.
-        thinking: When set, prepends a ``thinking`` block ahead of the text
-            block, mirroring a reasoning-enabled response.
+        reasoning: When set, prepends a ``reasoningContent`` block ahead of the
+            text block, mirroring a reasoning model's response.
+        stop_reason: The response's ``stopReason``.
 
     Returns:
-        The response body as a dict, ready to be JSON-encoded.
+        The response as boto3 returns it.
     """
     content: list[dict[str, Any]] = []
-    if thinking is not None:
-        content.append({"type": "thinking", "thinking": thinking})
+    if reasoning is not None:
+        content.append(
+            {"reasoningContent": {"reasoningText": {"text": reasoning, "signature": "s"}}}
+        )
     if text is not None:
-        content.append({"type": "text", "text": text})
+        content.append({"text": text})
 
-    body: dict[str, Any] = {"content": content}
+    response: dict[str, Any] = {
+        "output": {"message": {"role": "assistant", "content": content}},
+        "stopReason": stop_reason,
+    }
     if usage is not None:
-        body["usage"] = usage
-    return body
-
-
-def anthropic_bytes(
-    text: str | None = None,
-    *,
-    usage: dict[str, int] | None = None,
-    thinking: str | None = None,
-) -> bytes:
-    """:func:`anthropic_body`, encoded as ``response["body"].read()`` returns it."""
-    return json.dumps(anthropic_body(text, usage=usage, thinking=thinking)).encode("utf-8")
-
-
-class FakeBody:
-    """Stand-in for the streaming body on a boto3 ``invoke_model`` response."""
-
-    def __init__(self, payload: bytes):
-        self._payload = payload
-
-    def read(self) -> bytes:
-        return self._payload
+        response["usage"] = usage
+    return response
 
 
 class FakeBedrockClient:
     """Bedrock client returning one fixed response, counting invocations.
 
-    Takes a raw payload *dict* rather than a text string so tests can also send
-    deliberately malformed shapes (no text block, qwen format). Build well-formed
-    payloads with :func:`anthropic_body`.
+    Takes a raw response *dict* rather than a text string so tests can also send
+    deliberately malformed shapes (no text block). Build well-formed responses
+    with :func:`converse_response`.
     """
 
-    def __init__(self, payload: dict[str, Any]):
-        self._payload = json.dumps(payload).encode("utf-8")
+    def __init__(self, response: dict[str, Any]):
+        self._response = response
         self.calls = 0
 
-    def invoke_model(self, **kwargs: Any) -> dict[str, Any]:
+    def converse(self, **kwargs: Any) -> dict[str, Any]:
         self.calls += 1
-        return {"body": FakeBody(self._payload)}
+        return copy.deepcopy(self._response)
 
 
 class CapturingBedrockClient(FakeBedrockClient):
-    """:class:`FakeBedrockClient` that also records the last request body.
+    """:class:`FakeBedrockClient` that also records the last request.
 
     Use when the assertion is about what we *sent* (prompt construction, input
     truncation, spotlighting) rather than what we parsed back.
     """
 
-    def __init__(self, payload: dict[str, Any]):
-        super().__init__(payload)
-        self.last_body: str | None = None
+    def __init__(self, response: dict[str, Any]):
+        super().__init__(response)
+        self.last_request: dict[str, Any] | None = None
 
-    def invoke_model(self, **kwargs: Any) -> dict[str, Any]:
-        self.last_body = kwargs["body"]
-        return super().invoke_model(**kwargs)
+    def converse(self, **kwargs: Any) -> dict[str, Any]:
+        self.last_request = kwargs
+        return super().converse(**kwargs)
 
-    def sent_body(self) -> dict[str, Any]:
-        """Return the whole captured request body, parsed."""
-        if self.last_body is None:
-            raise AssertionError("invoke_model was never called")
-        return json.loads(self.last_body)
+    def sent_request(self) -> dict[str, Any]:
+        """Return the keyword arguments of the captured ``converse`` call."""
+        if self.last_request is None:
+            raise AssertionError("converse was never called")
+        return self.last_request
 
     def sent_message_content(self) -> str:
-        """Return the user message content from the captured request body."""
-        return self.sent_body()["messages"][0]["content"]
+        """Return the user message text from the captured request."""
+        return self.sent_request()["messages"][0]["content"][0]["text"]
 
 
 class RejectingBedrockClient:
@@ -129,8 +116,8 @@ class RejectingBedrockClient:
         self.code = code
         self.calls = 0
 
-    def invoke_model(self, **kwargs: Any) -> dict[str, Any]:
+    def converse(self, **kwargs: Any) -> dict[str, Any]:
         from botocore.exceptions import ClientError
 
         self.calls += 1
-        raise ClientError({"Error": {"Code": self.code, "Message": self.message}}, "InvokeModel")
+        raise ClientError({"Error": {"Code": self.code, "Message": self.message}}, "Converse")
