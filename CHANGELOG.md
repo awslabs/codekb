@@ -17,6 +17,12 @@ infrastructure together.
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
 
+### Added
+
+- A GitHub Actions workflow runs the backend tests and `ruff check`, and the
+  frontend build, on every pull request, using the commands in
+  `docs/development.md`.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
