@@ -17,6 +17,18 @@ infrastructure together.
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
 
+### Added
+
+- `npm test` in `infra/cdk` now runs CDK assertions with Node's built-in test runner (no new
+  dependency). The first test file covers `ServiceStack`.
+
+### Changed
+
+- The API container now runs with an init process (`initProcessEnabled`). Orphaned child
+  processes of git and its helpers (ssh, git-remote-https), started by analysis jobs, are now
+  reaped instead of staying as zombie processes until the task is replaced. Deploying this
+  changes the task definition, so ECS replaces the running tasks.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
