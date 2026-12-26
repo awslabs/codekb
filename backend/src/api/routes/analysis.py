@@ -81,6 +81,7 @@ class AnalysisStatus(BaseModel):
     status: str
     component_count: int | None = None
     error: str | None = None
+    warning: str | None = None
     current_step: str | None = None
     pipeline_steps: list[PipelineStep] = []
     refresh_pipeline_runs: list[RefreshPipelineRun] = []

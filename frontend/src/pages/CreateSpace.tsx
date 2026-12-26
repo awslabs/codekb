@@ -590,6 +590,9 @@ export default function CreateSpace() {
         }}
       />
       <Flashbar items={flash} />
+      {uploadProgress !== null && uploadProgress < 100 && (
+        <Alert type="info">{t("createSpace.keepOpenUntilAnalysisStarts")}</Alert>
+      )}
 
       <Modal
         visible={duplicateModalVisible}
