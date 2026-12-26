@@ -206,6 +206,7 @@ export interface AnalysisStatus {
   status: string;
   component_count?: number;
   error?: string;
+  warning?: string | null;
   current_step?: string;
   pipeline_steps?: PipelineStep[];
   refresh_pipeline_runs?: RefreshPipelineRun[];

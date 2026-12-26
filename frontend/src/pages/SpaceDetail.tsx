@@ -616,6 +616,12 @@ export default function SpaceDetail() {
   // ── Analyzing ────────────────────────────────────────────────────────
   // Refresh uses the Ready view; it lands here only with no snapshot to show.
   const refreshWithoutSnapshot = isRefreshing && !space;
+  const backgroundProgress = (
+    <Box color="text-body-secondary" fontSize="body-s">
+      {t("spaceDetail.backgroundProgress")}
+    </Box>
+  );
+  const progressWarning = status?.warning ? <Alert type="warning">{status.warning}</Alert> : null;
   if (
     currentStatus === "ANALYZING" ||
     currentStatus === "SUBMITTED" ||
@@ -631,6 +637,7 @@ export default function SpaceDetail() {
       <SpaceBetween size="l">
         <Breadcrumbs spaceId={spaceId!} navigate={navigate} />
         <Flashbar items={flash} />
+        {progressWarning}
         <Header variant="h1" description={status?.space_name ? spaceId : undefined}>
           {status?.space_name || spaceId}
         </Header>
@@ -660,9 +667,7 @@ export default function SpaceDetail() {
                   omitLowBusinessRelevance={status.omit_low_business_relevance}
                 />
               )}
-              <Box color="text-body-secondary" fontSize="body-s">
-                {t("spaceDetail.autoRefresh5")}
-              </Box>
+              {backgroundProgress}
             </SpaceBetween>
             {status?.git_url && (
               <KeyValuePairs columns={2} items={[
@@ -833,6 +838,7 @@ export default function SpaceDetail() {
         <Box color="text-body-secondary" fontSize="body-s">
           {t("spaceDetail.refreshSnapshotNote", { commit: space!.git_commit_hash ? ` (${space!.git_commit_hash.slice(0, 7)})` : "" })}
         </Box>
+        {backgroundProgress}
         {status?.current_step === "summarize_changed" &&
           status.summarize_total != null &&
           status.summarize_total > 0 && (
@@ -988,6 +994,7 @@ export default function SpaceDetail() {
       </Header>
 
       {refreshBanner}
+      {isRefreshing && progressWarning}
       {refreshFailedBanner}
 
       {/* Last refresh summary */}
