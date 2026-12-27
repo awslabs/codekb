@@ -80,3 +80,24 @@ def bitbucket_level(permission: Any) -> str:
     if value == "read":
         return READ
     return NONE
+
+
+def azure_devops_level(permissions: Any) -> str:
+    """Map Azure DevOps Git repository permission flags to a level.
+
+    ``ManagePermissions`` → admin, ``EditPolicies`` → maintain (enough to
+    refresh and delete), ``GenericContribute`` → write (push only, like GitHub's
+    ``push``), ``GenericRead`` → read. The adapter doesn't evaluate
+    ``GenericContribute``, since write allows no more than read here.
+    """
+    if not isinstance(permissions, dict):
+        return NONE
+    if permissions.get("manage_permissions"):
+        return ADMIN
+    if permissions.get("edit_policies"):
+        return MAINTAIN
+    if permissions.get("contribute"):
+        return WRITE
+    if permissions.get("read"):
+        return READ
+    return NONE

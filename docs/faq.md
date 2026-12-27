@@ -51,7 +51,18 @@ other down.
 Save a personal access token on the **Git credentials** page, then create the
 space from the repository's normal HTTPS URL. CodeKB encrypts the token and uses
 it to clone; it is never put in the URL or the stored source archive. Use a
-read-only token limited to the repositories you need.
+read-only token limited to the repositories you need. For Azure DevOps, use the
+URL from the repository's **Clone** dialog,
+`https://dev.azure.com/{org}/{project}/_git/{repo}`; it works as is, including
+the `{org}@` before the host. For a repository in the project of the same name,
+the short `https://dev.azure.com/{org}/_git/{repo}` form also works, and is
+matched against existing spaces in its full form. A project or repository name
+with a space or another special character works typed as is or percent-encoded
+(`My%20Project`), as the Clone dialog shows it. The project page URL,
+`https://dev.azure.com/{org}/{project}`, is not a repository URL, so CodeKB
+refuses it and asks for the Clone URL. Add each organization you use on the
+**Git credentials** page with its own token, scoped to that organization with
+**Code (Read)**. A repository uses the token for the organization in its URL.
 
 When you create a space, CodeKB asks the provider whether the repository is
 public or private. If it can't tell, creation fails: 400 for an unsupported host
