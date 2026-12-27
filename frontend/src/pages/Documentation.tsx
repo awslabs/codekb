@@ -377,7 +377,8 @@ export default function Documentation() {
               "load_knowledge_base", "find_component", "search_components", "list_components",
               "show_component", "trace_flow", "show_dependencies", "get_call_graph_with_source",
               "get_stats", "list_spaces", "list_hyperspaces", "get_space_details",
-              "get_hyperspace_details", "get_component_from_description",
+              "get_hyperspace_details", "get_space_overview", "get_hyperspace_overview",
+              "get_component_from_description",
             ].map((tool) => (
               <code key={tool} style={{
                 background: "#f4f4f4", border: "1px solid #e9ebed", borderRadius: 6,
