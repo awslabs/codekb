@@ -130,7 +130,7 @@ All other AWS calls stay direct.
 | Tested gateway | URL to give CodeKB | Setting it needs |
 | --- | --- | --- |
 | agentgateway 1.8.1 | `https://<gateway>` | None |
-| LiteLLM 1.112.2 | `https://<gateway>/bedrock` | `guardrailConfig: {guardrailIdentifier: <guardrail-ARN>, guardrailVersion: DRAFT}` on each Claude model. Without it, LiteLLM drops the guardrail from `InvokeModel` calls and Bedrock refuses them |
+| LiteLLM 1.112.2 | `https://<gateway>/bedrock` | `guardrailConfig: {guardrailIdentifier: <guardrail-ARN>, guardrailVersion: DRAFT}` in each Claude model's `litellm_params`. Without it, LiteLLM drops the guardrail from `InvokeModel` calls and Bedrock refuses them |
 
 Create CodeKB's AWS resources first, with `setup_aws.sh` or the CDK: the gateway
 needs the guardrail and IAM statements they include.
@@ -164,8 +164,9 @@ needs the guardrail and IAM statements they include.
    `/home/codekb/.aws/<file>` in the container. `setup_aws.sh` runs outside the
    container and reads `.env` too, so comment the line out while you run it.
 3. **Check it.** Start CodeKB: the **Settings** page should say "Verified at
-   startup". Then create a small space and confirm that the gateway's log shows
-   both Claude and Titan calls.
+   startup". If it doesn't, see [Troubleshooting](troubleshooting.md). Then create
+   a small space and confirm that the gateway's log shows both Claude and Titan
+   calls.
 
 ## Logs
 
