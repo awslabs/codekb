@@ -17,6 +17,11 @@ infrastructure together.
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
 
+### Added
+
+- Uploaded zips are limited to `storage.s3.max_zip_entries` entries (default 200000); a larger archive is
+  refused before extraction. Set it to 0 to disable the limit.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
