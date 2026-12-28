@@ -28,6 +28,15 @@
 - The Qwen response path is experimental and needs the model ARN added to the
   policy.
 
+**Model calls fail behind an [AI gateway](configuration.md#ai-gateway)**
+- The service log shows the gateway's answer. `404` usually means the URL needs a
+  different path, and `401` a wrong key.
+- `Could not connect to the endpoint URL`: CodeKB can't reach the gateway.
+- `CERTIFICATE_VERIFY_FAILED`: CodeKB doesn't trust the CA that signed the
+  gateway's certificate.
+- `AccessDeniedException` is about the gateway's AWS role, not CodeKB's. If it
+  mentions an explicit deny, the gateway dropped CodeKB's guardrail.
+
 **Analysis is slow, or `ThrottlingException` appears in the logs**
 - Summarization makes many Bedrock calls at once. If Bedrock throttles, lower
   `CODEKB_SUMMARIZATION_CONCURRENCY` (for example from 40 to 10) or request a

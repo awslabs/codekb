@@ -12,7 +12,19 @@ infrastructure together.
 <!-- Add entries here as changes merge to main. Group them under the headings
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
+
+### Added
+
+- CodeKB can send its model calls through an AI gateway that accepts Bedrock's
+  API, with `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` and `AWS_BEARER_TOKEN_BEDROCK`. The
+  CDK deployment takes `CODEKB_AI_GATEWAY_URL` and
+  `CODEKB_AI_GATEWAY_KEY_SECRET_ARN`. See "AI gateway" in
+  `docs/configuration.md`. If you already call a gateway over `http` with a key,
+  move it to `https`: CodeKB now refuses to start otherwise.
+
 ### Fixed
+- `infra/cli/setup_aws.sh` signs its Bedrock calls with your AWS credentials even
+  when `.env` or the shell sets `AWS_BEARER_TOKEN_BEDROCK`.
 - Upgraded `fastapi` to 0.168.3 to address
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.

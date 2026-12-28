@@ -136,7 +136,7 @@ Embeddings V2.
 | [Deploying to AWS](docs/deployment.md) | The CDK app, its cost, adopting existing resources, requirements for any deployment, teardown |
 | [Local setup](docs/local.md) | A single-user run on your machine |
 | [MCP](docs/mcp.md) | The MCP tools and how to connect a client |
-| [Configuration](docs/configuration.md) | The settings that need a decision, models, and logs |
+| [Configuration](docs/configuration.md) | The settings that need a decision, models, AI gateways, and logs |
 | [Security](docs/security.md) | Sign-in, space authorization, Git-credential storage, decommissioning |
 | [Languages](docs/languages.md) | Supported languages |
 | [FAQ](docs/faq.md) | Cost, sizing, refresh, exclusions, upgrades |
