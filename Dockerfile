@@ -22,7 +22,7 @@ ARG BASE_PLATFORM=linux/amd64
 # Not platform-pinned: the frontend build emits arch-neutral static files, so
 # letting it run on the build host's native arch avoids emulation. The VITE_*
 # values are inlined into the bundle at build time (public config, not secrets).
-FROM public.ecr.aws/docker/library/node:22 AS web
+FROM public.ecr.aws/docker/library/node:22@sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925e64b296611a31 AS web
 ARG VITE_BASE=/
 ARG VITE_AUTH_ENABLED=false
 ARG VITE_COGNITO_DOMAIN=
@@ -48,7 +48,7 @@ RUN find build -iname 'README*' -delete || true
 # compile against gcc/g++/make and the Python dev headers. The result is a
 # self-contained venv at /opt/venv that the runtime stage copies and nothing
 # else from this stage ships.
-FROM --platform=${BASE_PLATFORM} public.ecr.aws/amazonlinux/amazonlinux:2023 AS builder
+FROM --platform=${BASE_PLATFORM} public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:1c4790c50f55b2e7b1640de5c0f064f76065d52f81182763b54f968853fc34a3 AS builder
 
 RUN dnf install -y python3.11 python3.11-pip python3.11-devel \
     gcc gcc-c++ make && \
@@ -78,7 +78,7 @@ RUN pip install --no-cache-dir --no-deps . && \
     rm -rf build *.egg-info src/*.egg-info
 
 # ── Stage 3: runtime (no compilers, no dev headers) ──────────────────
-FROM --platform=${BASE_PLATFORM} public.ecr.aws/amazonlinux/amazonlinux:2023
+FROM --platform=${BASE_PLATFORM} public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:1c4790c50f55b2e7b1640de5c0f064f76065d52f81182763b54f968853fc34a3
 
 # Runtime needs only the Python runtime and git (the app clones repos).
 # shadow-utils provides useradd. No gcc/g++/make/devel here — that's the point.
