@@ -1,5 +1,7 @@
 """Tests for sending Bedrock calls through an AI gateway."""
 
+import logging
+
 import boto3
 import botocore.httpsession
 import pytest
@@ -39,6 +41,13 @@ def set_env(monkeypatch):
 def test_usable_setups_start(set_env, env):
     set_env(env)
     validate_ai_gateway_config()
+
+
+def test_startup_log_names_the_gateway(set_env, caplog):
+    set_env({BEDROCK_URL: GATEWAY, KEY: "gateway-key"})
+    with caplog.at_level(logging.INFO):
+        validate_ai_gateway_config()
+    assert caplog.messages == ["Model calls go to gateway.example.test:4000."]
 
 
 @pytest.mark.parametrize(

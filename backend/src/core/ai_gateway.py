@@ -8,10 +8,13 @@ URL from ``AWS_ENDPOINT_URL_BEDROCK_RUNTIME`` and its key from
 
 from __future__ import annotations
 
+import logging
 import os
 from urllib.parse import urlsplit
 
 from .logging_utils import ConfigurationError
+
+logger = logging.getLogger(__name__)
 
 
 def validate_ai_gateway_config() -> None:
@@ -34,3 +37,4 @@ def validate_ai_gateway_config() -> None:
         raise ConfigurationError(
             "AWS_BEARER_TOKEN_BEDROCK contains a line break. Store the key without it."
         )
+    logger.info(f"Model calls go to {urlsplit(url).netloc}.")
