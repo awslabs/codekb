@@ -17,6 +17,11 @@ infrastructure together.
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
 
+### Changed
+
+- `POST /spaces/upload` now rejects a `space_id` that is not 1 to 63 lowercase letters, digits or dashes
+  with HTTP 400. This is the form every generated id already has, so existing spaces are not affected.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
