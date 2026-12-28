@@ -17,6 +17,14 @@ infrastructure together.
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
 
+### Added
+
+- `CODEKB_VPC_CIDR` sets the IPv4 range of the service VPC (prefix /16 to /24), so the
+  deployment can avoid ranges already in use on a network you peer with. Unset keeps the
+  current default, `10.0.0.0/16`. Changing it on a deployed stack replaces the VPC.
+- `npm test` in `infra/cdk` now runs CDK assertions with Node's built-in test runner (no new
+  dependency). The first test file covers `ServiceStack`.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
