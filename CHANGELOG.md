@@ -17,6 +17,11 @@ infrastructure together.
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
 
+### Added
+
+- The agent chat has a Stop button while a response is streaming. It cancels the
+  request, keeps the partial answer in the conversation, and re-enables the prompt.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
