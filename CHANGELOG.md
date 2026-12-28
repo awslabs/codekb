@@ -17,6 +17,11 @@ infrastructure together.
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
 
+### Added
+
+- Spaces can be created from scp-style git URLs (`git@github.com:org/repo.git`) and bare `host:org/repo.git`
+  URLs. They are rewritten to `https://host/org/repo.git` before the usual host allowlist checks.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added
