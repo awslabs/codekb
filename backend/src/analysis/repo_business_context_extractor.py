@@ -17,7 +17,8 @@ from typing import Any, Dict, Iterable, List
 from ..core.config import require_config
 from ..core.llm_settings import (
     Workload,
-    anthropic_request_fields,
+    invoke_model_request,
+    is_openai_invoke_model,
     max_tokens_error,
     settings_error_from_bedrock,
 )
@@ -326,14 +327,8 @@ Rules:
 
     def _call_bedrock(self, prompt: str, input_text: str) -> str:
         model_id = self._llm.model_id
-        request_fields = anthropic_request_fields(self._llm)
-        body = json.dumps(
-            {
-                "anthropic_version": "bedrock-2023-05-31",
-                **request_fields,
-                "messages": [{"role": "user", "content": build_prompt(prompt, input_text)}],
-            }
-        )
+        request = invoke_model_request(self._llm, build_prompt(prompt, input_text))
+        body = json.dumps(request)
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 "business_context bedrock request:\n%s",
@@ -342,7 +337,7 @@ Rules:
                         "modelId": model_id,
                         "region": self._bedrock_region,
                         "input_chars": len(input_text),
-                        **request_fields,
+                        **{key: value for key, value in request.items() if key != "messages"},
                     }
                 ),
             )
@@ -363,12 +358,14 @@ Rules:
         elapsed_ms = (time.perf_counter() - start) * 1000
         logger.debug(f"business_context bedrock call completed in {elapsed_ms:.0f}ms")
         try:  # accounting must never break extraction
-            extract_usage = from_openai_invoke if "qwen" in model_id.lower() else from_anthropic_invoke
+            extract_usage = (
+                from_openai_invoke if is_openai_invoke_model(model_id) else from_anthropic_invoke
+            )
             self.token_usage.merge(extract_usage(response_body, model_id))
         except Exception:  # pragma: no cover - defensive
             logger.debug("business_context token usage capture failed", exc_info=True)
 
-        if "qwen" in model_id.lower():
+        if is_openai_invoke_model(model_id):
             return response_body["choices"][0]["message"]["content"]
         text = None
         for block in response_body["content"]:

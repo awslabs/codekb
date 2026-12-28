@@ -64,6 +64,23 @@ def anthropic_bytes(
     return json.dumps(anthropic_body(text, usage=usage, thinking=thinking)).encode("utf-8")
 
 
+def openai_body(
+    text: str | None,
+    *,
+    usage: dict[str, int] | None = None,
+    finish_reason: str = "stop",
+) -> dict[str, Any]:
+    """Build an OpenAI-compatible ``InvokeModel`` response body."""
+    body: dict[str, Any] = {
+        "choices": [
+            {"message": {"role": "assistant", "content": text}, "finish_reason": finish_reason}
+        ]
+    }
+    if usage is not None:
+        body["usage"] = usage
+    return body
+
+
 class FakeBody:
     """Stand-in for the streaming body on a boto3 ``invoke_model`` response."""
 

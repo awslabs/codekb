@@ -509,6 +509,7 @@ export class ServiceStack extends cdk.Stack {
           // AWS-owned base models: account is always empty, and region stays
           // wildcard so cross-region profiles can reach their sibling regions.
           "arn:aws:bedrock:*::foundation-model/anthropic.claude-*",
+          "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0",
           "arn:aws:bedrock:*::foundation-model/amazon.titan-embed-text-v2:0",
           // Inference profiles live in this account/region, so pin both. One
           // entry covers system (us./eu./apac.) and application profiles.
@@ -552,6 +553,7 @@ export class ServiceStack extends cdk.Stack {
           resources: [
             "arn:aws:bedrock:*::foundation-model/anthropic.claude-*",
             "arn:aws:bedrock:*::foundation-model/qwen.*",
+            "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0",
             `arn:aws:bedrock:*:${this.account}:inference-profile/*`,
             "arn:aws:bedrock:*:*:inference-profile/apac.*",
             "arn:aws:bedrock:*:*:inference-profile/eu.*",
