@@ -3423,13 +3423,26 @@ class CodeKBService:
     def get_call_graph_with_source(
         self, space_id: str, component_id: str, depth: int
     ) -> dict[str, Any] | None:
-        """Build call graph with full source code for a component."""
-        return self.get_call_graph_with_source_diagnosed(space_id, component_id, depth)[0]
+        """Build call graph with full source code for a component (the graph tool's view).
+
+        Annotation handlers are included as labeled nodes.
+        """
+        return self.get_call_graph_with_source_diagnosed(
+            space_id, component_id, depth, include_annotation_handlers=True
+        )[0]
 
     def get_call_graph_with_source_diagnosed(
-        self, space_id: str, component_id: str, depth: int
+        self,
+        space_id: str,
+        component_id: str,
+        depth: int,
+        *,
+        include_annotation_handlers: bool = False,
     ) -> tuple[dict[str, Any] | None, str | None]:
         """Like ``get_call_graph_with_source`` but also returns WHY a build failed.
+
+        This is the summarizer's input, so by default it follows calls only:
+        annotation handlers never shape a summary.
 
         Returns ``(graph, None)`` on success, or ``(None, reason)`` where ``reason``
         names the exact condition — component not in the catalog, a non-callable
@@ -3459,7 +3472,10 @@ class CodeKBService:
         for attempt in (1, 2):
             source_root = self.source_provider.source_root(space_id)
             result = ctx.flow_analyzer.build_call_graph_with_source(
-                component_id, depth, source_root
+                component_id,
+                depth,
+                source_root,
+                include_annotation_handlers=include_annotation_handlers,
             )
             if source_root.is_dir():
                 return result, None

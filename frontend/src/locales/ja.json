@@ -1005,6 +1005,7 @@
     "businessDescription": "ビジネス上の説明",
     "executionFlow": "実行フロー（{{count}} ステップ）",
     "noFlowSteps": "フローのステップはありません",
+    "flowStepAnnotation": "暗黙のアドバイス",
     "dependencies": "依存関係",
     "directDependencies": "直接の依存先（{{count}}）",
     "dependents": "依存元（{{count}}）",

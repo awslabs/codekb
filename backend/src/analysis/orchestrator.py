@@ -215,6 +215,7 @@ class AnalysisOrchestrator:
             ),
         )
         knowledge_base.call_graph = flow_analyzer._call_graph
+        knowledge_base.annotation_handlers = flow_analyzer.annotation_handlers
 
         business_context = RepoBusinessContextExtractor.empty_context("disabled")
         if business_behavior_enabled:
@@ -382,6 +383,7 @@ class AnalysisOrchestrator:
             flow_analyzer._call_graph_built = True
         else:
             flow_analyzer._call_graph = {}
+        flow_analyzer.set_annotation_handlers(getattr(knowledge_base, "annotation_handlers", None))
         logger.info(f"[init_context] Flow analyzer rebuilt in {time.perf_counter() - t0:.2f}s")
 
         # Get statistics

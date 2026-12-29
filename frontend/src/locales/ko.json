@@ -1005,6 +1005,7 @@
     "businessDescription": "비즈니스 설명",
     "executionFlow": "실행 흐름({{count}}단계)",
     "noFlowSteps": "흐름 단계 없음",
+    "flowStepAnnotation": "암묵적 어드바이스",
     "dependencies": "의존성",
     "directDependencies": "직접 의존성({{count}})",
     "dependents": "이 컴포넌트에 의존하는 컴포넌트({{count}})",

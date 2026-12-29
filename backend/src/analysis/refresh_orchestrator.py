@@ -1631,6 +1631,8 @@ class RefreshOrchestrator:
         # The call graph stored in the KB uses the format:
         #   { caller_id: [(callee_id, line_number), ...] }
         prior_kb.call_graph = flow_analyzer._call_graph
+        # The annotation-handler relation is recomputed with it (never merged).
+        prior_kb.annotation_handlers = flow_analyzer.annotation_handlers
 
         # ── Backfill content hashes for the whole merged KB ────────────────
         # Freshly-parsed components already have hashes; this fills in the

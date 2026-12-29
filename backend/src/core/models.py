@@ -231,6 +231,12 @@ class CallType(Enum):
     CONDITIONAL = "conditional"
     LOOP = "loop"
     RECURSIVE = "recursive"
+    # Implicit link: the "callee" is a handler the framework runs for an
+    # annotation on the caller (e.g. Spring AOP advice for
+    # `@Around("@annotation(X)")`). Nothing in the caller's body invokes it,
+    # and the link is not part of the call graph (see
+    # KnowledgeBase.annotation_handlers).
+    ANNOTATION = "annotation"
 
 
 class CouplingStrength(Enum):
@@ -722,6 +728,10 @@ class DependencyAnalysis:
         circular_dependencies: Components in circular dependency chains
         coupling_strength: Overall coupling strength assessment
         dependents: Components that depend on this component
+        advised_by: Handlers implicitly bound to this component through an
+            annotation (KnowledgeBase.annotation_handlers), not direct calls
+        advises: Components this handler implicitly applies to (the reverse of
+            advised_by)
     """
 
     component: str
@@ -731,6 +741,8 @@ class DependencyAnalysis:
     circular_dependencies: List[str] = field(default_factory=list)
     coupling_strength: CouplingStrength = CouplingStrength.LOW
     dependents: List[str] = field(default_factory=list)
+    advised_by: List[str] = field(default_factory=list)
+    advises: List[str] = field(default_factory=list)
 
     def get_all_dependencies(self) -> List[str]:
         """Get all dependencies (direct + transitive) without duplicates."""
@@ -739,7 +751,7 @@ class DependencyAnalysis:
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert dependency analysis to dictionary representation."""
-        return {
+        data: Dict[str, Any] = {
             "component": self.component,
             "direct_dependencies": self.direct_dependencies,
             "transitive_dependencies": self.transitive_dependencies,
@@ -748,6 +760,13 @@ class DependencyAnalysis:
             "coupling_strength": self.coupling_strength.value,
             "dependents": self.dependents,
         }
+        # Additive and opt-in: a component with no annotation handlers
+        # serializes exactly as it did before these fields existed.
+        if self.advised_by:
+            data["advised_by"] = self.advised_by
+        if self.advises:
+            data["advises"] = self.advises
+        return data
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "DependencyAnalysis":
@@ -760,6 +779,8 @@ class DependencyAnalysis:
             circular_dependencies=data.get("circular_dependencies", []),
             coupling_strength=CouplingStrength(data.get("coupling_strength", "low")),
             dependents=data.get("dependents", []),
+            advised_by=data.get("advised_by", []),
+            advises=data.get("advises", []),
         )
 
 
@@ -965,6 +986,13 @@ class KnowledgeBase:
         id_scheme: Component-id scheme this space was indexed with (see
             IdScheme). Empty on spaces indexed before this field existed, which
             resolves to the legacy V1 scheme so refreshes stay stable.
+        annotation_handlers: Implicit annotation-handler links
+            (flow.annotation_handlers), ``{method_id: [[handler_id, line], ...]}``:
+            in-repo handlers a framework may run for an annotation on the method.
+            Kept apart from ``call_graph``, which holds direct calls only.
+            Recomputed with the call graph on every index and refresh; empty on
+            spaces indexed before this field existed, and not serialized when
+            empty.
     """
 
     source_directory: Path
@@ -975,6 +1003,7 @@ class KnowledgeBase:
     version: str = "1.0"
     space_id: str = ""
     id_scheme: str = ""
+    annotation_handlers: Dict[str, List[Any]] = field(default_factory=dict)
 
     def get_component_by_id(self, component_id: str) -> Optional[Component]:
         """Get a component by its ID."""
@@ -993,7 +1022,7 @@ class KnowledgeBase:
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert knowledge base to dictionary representation."""
-        return {
+        data = {
             "source_directory": str(self.source_directory),
             "components": [comp.to_dict() for comp in self.components],
             "call_graph": self.call_graph,
@@ -1003,20 +1032,60 @@ class KnowledgeBase:
             "space_id": self.space_id,
             "id_scheme": self.id_scheme,
         }
+        # Only when there is something to store, so a space without annotation
+        # handlers serializes exactly as before the field existed.
+        if self.annotation_handlers:
+            data["annotation_handlers"] = self.annotation_handlers
+        return data
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "KnowledgeBase":
         """Create knowledge base from dictionary representation."""
+        call_graph, legacy_handlers = _split_legacy_annotation_links(data.get("call_graph", {}))
         return cls(
             source_directory=Path(data["source_directory"]),
             components=[Component.from_dict(comp) for comp in data.get("components", [])],
-            call_graph=data.get("call_graph", {}),
+            call_graph=call_graph,
             analysis_metadata=data.get("analysis_metadata", {}),
             created_at=data.get("created_at"),
             version=data.get("version", "1.0"),
             space_id=data.get("space_id", data.get("project_id", "")),
             id_scheme=data.get("id_scheme", ""),
+            annotation_handlers=data.get("annotation_handlers") or legacy_handlers,
         )
+
+
+def _split_legacy_annotation_links(
+    call_graph: Dict[str, List[Any]],
+) -> Tuple[Dict[str, List[Any]], Dict[str, List[Any]]]:
+    """Move annotation-handler links out of a call graph that holds them.
+
+    Knowledge bases written by pre-release revisions of the annotation-handler
+    links (#56) stored each link inside the call graph as a 3-element entry
+    ``[handler_id, line, "annotation"]``. Those entries are moved into the
+    ``annotation_handlers`` relation, so the call graph is plain again. The
+    input is not modified; without such entries it is returned as is.
+    """
+
+    def is_link(entry: Any) -> bool:
+        return (
+            isinstance(entry, (list, tuple))
+            and len(entry) == 3
+            and entry[2] == CallType.ANNOTATION.value
+        )
+
+    plain: Optional[Dict[str, List[Any]]] = None
+    links: Dict[str, List[Any]] = {}
+    for caller, calls in (call_graph or {}).items():
+        if not any(is_link(entry) for entry in calls or ()):
+            continue
+        if plain is None:
+            plain = dict(call_graph)
+        plain[caller] = [entry for entry in calls if not is_link(entry)]
+        links[caller] = [[entry[0], entry[1]] for entry in calls if is_link(entry)]
+    if plain is None:
+        return call_graph, {}
+    return plain, dict(sorted(links.items()))
 
 
 # ---------------------------------------------------------------------------

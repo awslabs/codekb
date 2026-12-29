@@ -1016,6 +1016,7 @@
     "businessDescription": "Business description",
     "executionFlow": "Execution flow ({{count}} steps)",
     "noFlowSteps": "No flow steps",
+    "flowStepAnnotation": "advised by, implicit",
     "dependencies": "Dependencies",
     "directDependencies": "Direct dependencies ({{count}})",
     "dependents": "Dependents ({{count}})",

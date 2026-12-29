@@ -85,6 +85,20 @@ _CALLABLE_KINDS = frozenset(
 _VALUE_KINDS = frozenset({ComponentType.VARIABLE, ComponentType.CONSTANT})
 
 
+class _SourceGraphWalk:
+    """State of one ``build_call_graph_with_source`` traversal that includes
+    annotation handlers."""
+
+    def __init__(self) -> None:
+        self.visited: Set[str] = set()
+        self.rendered: Dict[str, Dict[str, Any]] = {}  # id -> rendered node
+        # Annotation handlers met while following plain calls, as (annotated
+        # node, handler id, remaining depth), expanded afterwards in order.
+        self.pending: deque = deque()
+        self.annotation_targets: Set[str] = set()
+        self.direct_call_targets: Set[str] = set()
+
+
 class FlowAnalyzer(IFlowAnalyzer):
     """
     Flow analysis engine providing call graph and dependency analysis.
@@ -103,6 +117,11 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._component_repository = component_repository
         self._call_graph: Dict[str, List[Tuple[str, int]]] = {}
         self._reverse_call_graph: Dict[str, List[str]] = {}
+        # Implicit annotation-handler links (flow.annotation_handlers), kept
+        # apart from the call graph: method id -> [(handler id, line)], and
+        # the reverse, handler id -> [method id].
+        self._annotation_handlers: Dict[str, List[Tuple[str, int]]] = {}
+        self._advised_methods: Dict[str, List[str]] = {}
         self._call_graph_built = False
         self._tree_sitter_wrapper = TreeSitterWrapper()
         self._file_cache: Dict[str, Any] = {}  # Cache parsed AST trees
@@ -150,6 +169,7 @@ class FlowAnalyzer(IFlowAnalyzer):
 
             self._call_graph.clear()
             self._reverse_call_graph.clear()
+            self.set_annotation_handlers({})
             self._dart_inferred_named_param_types.clear()
             self._file_cache.clear()
             self._inferred_param_types.clear()
@@ -186,6 +206,10 @@ class FlowAnalyzer(IFlowAnalyzer):
                     self._reprocess_with_inferred_types(
                         file_components, component_lookup, components
                     )
+
+            # Implicit annotation-handler links, a relation of their own: the
+            # call graph above is not touched.
+            self._resolve_annotation_handlers(components)
 
             # Build reverse call graph
             for comp_id, calls_with_lines in self._call_graph.items():
@@ -235,8 +259,12 @@ class FlowAnalyzer(IFlowAnalyzer):
             flow = ExecutionFlow(start_component=start_component)
             visited = set()
             call_stack = []
+            # Annotation handlers met while tracing calls, expanded only after
+            # every call (see _trace_annotation_handlers).
+            pending: deque = deque()
 
-            self._trace_recursive(start_component, flow, visited, call_stack, depth, 0)
+            self._trace_recursive(start_component, flow, visited, call_stack, depth, 0, pending)
+            self._trace_annotation_handlers(flow, visited, depth, pending)
 
             logger.debug(
                 f"Traced execution flow: {len(flow.flow_steps)} steps, depth {flow.total_depth}"
@@ -297,12 +325,66 @@ class FlowAnalyzer(IFlowAnalyzer):
                 circular_dependencies=circular_deps,
                 coupling_strength=coupling,
                 dependents=dependents,
+                advised_by=self._unique_preserve_order(
+                    handler for handler, _ in self._annotation_handlers.get(component, ())
+                ),
+                advises=list(self._advised_methods.get(component, ())),
             )
 
             logger.debug(
                 f"Dependency analysis for {component}: {len(direct_deps)} direct, {len(transitive_deps)} transitive"
             )
             return analysis
+
+    # ── annotation-handler links ─────────────────────────────────────────
+
+    @property
+    def annotation_handlers(self) -> Dict[str, List[Tuple[str, int]]]:
+        """The annotation-handler relation, ``{method_id: [(handler_id, line), ...]}``."""
+        return self._annotation_handlers
+
+    def set_annotation_handlers(self, relation: Optional[Dict[str, List[Any]]]) -> None:
+        """Replace the annotation-handler relation (e.g. from a loaded knowledge base).
+
+        Each link is read as ``(handler_id, line, ...)``; anything after the
+        line is ignored.
+        """
+        self._annotation_handlers = {}
+        self._advised_methods = {}
+        for method_id, handlers in (relation or {}).items():
+            links = [(link[0], link[1]) for link in handlers or ()]
+            if not links:
+                continue
+            self._annotation_handlers[method_id] = links
+            for handler_id in self._unique_preserve_order(h for h, _ in links):
+                self._advised_methods.setdefault(handler_id, []).append(method_id)
+
+    def _resolve_annotation_handlers(self, components: List[Component]) -> None:
+        """Compute the annotation-handler relation with the language adapters.
+
+        The adapters in ``flow.annotation_handlers`` link a method carrying an
+        annotation to the in-repo handler the framework runs for it. Links
+        are kept only between components of the call graph (functions and
+        methods). Only labeled outputs read them: ``advised_by`` /
+        ``advises``, ``CallType.ANNOTATION`` trace steps and the graph tool's
+        view of ``build_call_graph_with_source``. Everything else, the
+        summarizer's input included, reads the call graph alone.
+        """
+        from .annotation_handlers import resolve_annotation_handlers
+
+        relation: Dict[str, List[Tuple[str, int]]] = {}
+        for method_id, handlers in resolve_annotation_handlers(
+            components, self._get_cached_syntax_tree
+        ).items():
+            if method_id not in self._call_graph:
+                continue
+            links = [(h, line) for h, line in handlers if h in self._call_graph]
+            if links:
+                relation[method_id] = links
+        self.set_annotation_handlers(relation)
+        if relation:
+            count = sum(len(links) for links in relation.values())
+            logger.info(f"Linked {len(relation)} annotated method(s) to {count} handler link(s)")
 
     @staticmethod
     def _unique_preserve_order(values) -> List[str]:
@@ -1233,19 +1315,32 @@ class FlowAnalyzer(IFlowAnalyzer):
         call_stack: List[str],
         max_depth: int,
         current_depth: int,
+        pending: Optional[deque] = None,
+        implicit: bool = False,
     ) -> None:
-        """Recursively trace execution flow."""
+        """Recursively trace execution flow.
+
+        Follows calls only. With ``pending``, the annotation handlers of each
+        traced component are queued there for ``_trace_annotation_handlers``.
+        ``implicit`` marks the tracing of a handler after the call trace: its
+        steps are only appended, and ``incomplete``, ``circular_calls`` and
+        ``total_depth`` stay what the call trace set.
+        """
         if current_depth >= max_depth:
-            flow.incomplete = True
+            if not implicit:
+                flow.incomplete = True
             return
 
         if component in call_stack:
             # Circular call detected
-            if component not in flow.circular_calls:
+            if not implicit and component not in flow.circular_calls:
                 flow.circular_calls.append(component)
             return
 
         call_stack.append(component)
+        if pending is not None:
+            for handler, line in self._annotation_handlers.get(component, ()):
+                pending.append((component, handler, line, current_depth, list(call_stack)))
 
         # Get calls sorted by line number
         calls_with_lines = self._call_graph.get(component, [])
@@ -1260,15 +1355,57 @@ class FlowAnalyzer(IFlowAnalyzer):
                 line_number=line_number,
             )
 
-            flow.add_step(step)
+            if implicit:
+                flow.flow_steps.append(step)
+            else:
+                flow.add_step(step)
 
             if called_component not in visited:
                 visited.add(called_component)
                 self._trace_recursive(
-                    called_component, flow, visited, call_stack.copy(), max_depth, current_depth + 1
+                    called_component,
+                    flow,
+                    visited,
+                    call_stack.copy(),
+                    max_depth,
+                    current_depth + 1,
+                    pending,
+                    implicit,
                 )
 
         call_stack.pop()
+
+    def _trace_annotation_handlers(
+        self, flow: ExecutionFlow, visited: Set[str], max_depth: int, pending: deque
+    ) -> None:
+        """Append the annotation-handler steps after the call trace.
+
+        Each queued handler becomes a ``CallType.ANNOTATION`` step of the
+        component it advises, in the order those components were traced. A
+        handler not traced yet is then traced like a callee one level deeper;
+        the handlers met there queue behind. Expanding handlers only after
+        every call keeps the call steps, their order, ``incomplete``,
+        ``circular_calls`` and ``total_depth`` exactly what they are without
+        annotation handlers. A handler cut by the depth limit is not traced
+        further and does not mark the trace incomplete.
+        """
+        while pending:
+            component, handler, line, depth, call_stack = pending.popleft()
+            flow.flow_steps.append(
+                FlowStep(
+                    sequence_number=len(flow.flow_steps) + 1,
+                    component=handler,
+                    caller=component,
+                    call_type=CallType.ANNOTATION,
+                    file_location=f"{component}:{line}",
+                    line_number=line,
+                )
+            )
+            if handler not in visited:
+                visited.add(handler)
+                self._trace_recursive(
+                    handler, flow, visited, call_stack, max_depth, depth + 1, pending, implicit=True
+                )
 
     def _get_transitive_dependencies(self, component: str) -> List[str]:
         """Get all transitive dependencies for a component."""
@@ -2120,21 +2257,83 @@ class FlowAnalyzer(IFlowAnalyzer):
         return depth
 
     def build_call_graph_with_source(
-        self, component_id: str, max_depth: int, source_root: Optional[Path] = None
+        self,
+        component_id: str,
+        max_depth: int,
+        source_root: Optional[Path] = None,
+        *,
+        include_annotation_handlers: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Build call graph with source code for a component.
+
+        By default (the summarizer's input) only calls are followed. With
+        ``include_annotation_handlers=True`` (the graph tool) the annotation
+        handlers of rendered nodes are added as labeled nodes, expanded only
+        after every call reachable from the root. A handler therefore never
+        takes over, through the shared visited set, a node that a call
+        renders: the nodes reached over calls, and their ``calls`` lists, are
+        exactly what they are by default. A handler not rendered by then is
+        appended to the annotated node's ``calls`` with ``edge_kind`` set to
+        ``"annotation"``. Every rendered node whose handlers are present in the
+        graph lists them, wherever they are rendered, in
+        ``annotation_handlers``, so a handler that is also called directly
+        keeps both roles.
 
         Args:
             component_id: Starting component ID
             max_depth: Maximum depth to traverse
             source_root: Root that relative component paths resolve against
+            include_annotation_handlers: Add labeled annotation-handler nodes
 
         Returns:
             Dictionary containing call graph with source code, or None if not found
         """
-        return self._build_call_graph_with_source_recursive(
-            component_id, max_depth, set(), source_root
+        if not include_annotation_handlers:
+            return self._build_call_graph_with_source_recursive(
+                component_id, max_depth, set(), source_root
+            )
+        walk = _SourceGraphWalk()
+        root = self._build_call_graph_with_source_recursive(
+            component_id, max_depth, walk.visited, source_root, walk=walk
         )
+        while walk.pending:
+            parent, target, depth = walk.pending.popleft()
+            child = self._build_call_graph_with_source_recursive(
+                target, depth, walk.visited, source_root, walk=walk, via_annotation=True
+            )
+            if child:
+                parent["calls"].append(child)
+        if not walk.annotation_targets:
+            return root
+
+        # Non-exclusive notes for the graph tool. A node rendered under a call
+        # that is ALSO an annotation handler of a node in the graph gets
+        # ``also_annotation_handler``, so the dual role is shown without
+        # denying the call. Mirror direction: a node rendered as a handler
+        # that some expanded node ALSO calls directly gets
+        # ``also_called_directly``, so "not a direct call" (true of the
+        # rendering link) never reads as "never called directly". The root is
+        # never marked: the notes describe a relation to a caller.
+        rendered = walk.rendered
+        for target in walk.annotation_targets:
+            node = rendered.get(target)
+            if node is not None and target != component_id:
+                if "edge_kind" not in node:
+                    node["also_annotation_handler"] = True
+        for target in walk.direct_call_targets:
+            node = rendered.get(target)
+            if node is not None and target != component_id:
+                if "edge_kind" in node:
+                    node["also_called_directly"] = True
+        for node_id, node in rendered.items():
+            handlers = self._unique_preserve_order(
+                handler
+                for handler, _ in self._annotation_handlers.get(node_id, ())
+                if handler in rendered
+            )
+            if handlers:
+                node["annotation_handlers"] = handlers
+        return root
 
     def _build_call_graph_with_source_recursive(
         self,
@@ -2142,8 +2341,17 @@ class FlowAnalyzer(IFlowAnalyzer):
         max_depth: int,
         visited: Set[str],
         source_root: Optional[Path] = None,
+        *,
+        walk: Optional[_SourceGraphWalk] = None,
+        via_annotation: bool = False,
     ) -> Optional[Dict[str, Any]]:
-        """Recursively build call graph with source code."""
+        """Recursively build call graph with source code.
+
+        Follows calls. With ``walk``, the node's annotation handlers are queued
+        in ``walk.pending`` for the public wrapper to expand after the calls,
+        and the walk records every rendered node and the targets it links to.
+        ``via_annotation`` marks a node rendered as an annotation handler.
+        """
         if max_depth <= 0 or component_id in visited:
             return None
 
@@ -2174,6 +2382,10 @@ class FlowAnalyzer(IFlowAnalyzer):
             "source": source,
             "calls": [],
         }
+        if via_annotation:
+            node["edge_kind"] = CallType.ANNOTATION.value
+        if walk is not None:
+            walk.rendered[component_id] = node
 
         # Get direct calls from the call graph.
         # Share ONE visited set across the whole traversal (no per-child copy):
@@ -2185,10 +2397,20 @@ class FlowAnalyzer(IFlowAnalyzer):
         # flattened first-occurrence tree renders identically.
         calls_with_lines = self._call_graph.get(component_id, [])
         for called_comp, _ in calls_with_lines:
+            if walk is not None:
+                walk.direct_call_targets.add(called_comp)
             child_node = self._build_call_graph_with_source_recursive(
-                called_comp, max_depth - 1, visited, source_root
+                called_comp, max_depth - 1, visited, source_root, walk=walk
             )
             if child_node:
                 node["calls"].append(child_node)
+
+        if walk is not None:
+            for handler, _ in self._annotation_handlers.get(component_id, ()):
+                # Recorded even when the handler is never expanded here
+                # (already visited, or cut by depth): it may be rendered
+                # elsewhere in the graph.
+                walk.annotation_targets.add(handler)
+                walk.pending.append((node, handler, max_depth - 1))
 
         return node

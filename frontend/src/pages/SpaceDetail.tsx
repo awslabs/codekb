@@ -2140,7 +2140,15 @@ function ComponentDetail({ component, flowData, depsData, loading, flowLoading, 
           <ExpandableSection headerText={t("spaceDetail.executionFlow", { count: flowData.flow_steps?.length ?? 0 })} defaultExpanded>
             <div style={{ maxHeight: "400px", overflow: "auto", background: "#0f1b2a", borderRadius: "8px", padding: "16px" }}>
               <pre style={{ margin: 0, color: "#d1d5db", fontSize: "13px", fontFamily: "'Amazon Ember Mono', monospace" }}>
-                {flowData.flow_steps?.map((s: any, i: number) => `${"  ".repeat(s.depth ?? 0)}${i + 1}. ${flowDisplayNames[s.caller] ?? s.caller} → ${flowDisplayNames[s.component] ?? s.component}`).join("\n") || t("spaceDetail.noFlowSteps")}
+                {flowData.flow_steps?.map((s: any, i: number) => {
+                  const step = `${"  ".repeat(s.depth ?? 0)}${i + 1}. ${flowDisplayNames[s.caller] ?? s.caller}`;
+                  const target = flowDisplayNames[s.component] ?? s.component;
+                  // An annotation step is implicit: the target is a handler the
+                  // framework runs for the caller's annotation, not a call.
+                  return s.call_type === "annotation"
+                    ? `${step} ⇢ ${target}  (${t("spaceDetail.flowStepAnnotation")})`
+                    : `${step} → ${target}`;
+                }).join("\n") || t("spaceDetail.noFlowSteps")}
               </pre>
             </div>
           </ExpandableSection>
