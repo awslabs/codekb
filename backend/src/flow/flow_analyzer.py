@@ -72,6 +72,7 @@ from .dart_flow_support import (
     extract_dart_field_types,
 )
 from .typescript_flow_support import extract_typescript_field_types
+from .go_package_calls import GoPackageCalls
 
 
 logger = get_logger(__name__)
@@ -406,6 +407,8 @@ class FlowAnalyzer(IFlowAnalyzer):
         self._ambiguous_csharp_types = csharp_types.ambiguous
         # C# extension methods by bare name, matched to a call by receiver type.
         self._extension_methods = ExtensionMethodIndex(csharp_types)
+        # Go top-level functions by package directory, for `pkg.Func()` calls.
+        self._go_package_calls = GoPackageCalls(components, self._get_cached_syntax_tree)
         # Bare-name keys won by a variable/constant, so a same-scope function can take them over.
         value_held_names: Dict[str, Component] = {}
 
@@ -1090,10 +1093,21 @@ class FlowAnalyzer(IFlowAnalyzer):
         if not call_name:
             return
 
+        # Go: `pkg.Func()` names a package the file imports. The import decides the
+        # target; the name lookups below would only match it by coincidence.
+        imported, target_id = False, None
+        if language == "go":
+            imported, target_id = self._go_package_calls.resolve(call_name, component_id, node)
+
         # Resolve call target
-        target_id = self._resolve_call_with_types(call_name, local_var_types, component_lookup)
-        if not target_id:
-            target_id = self._resolve_call_with_scope(call_name, component_id, component_lookup)
+        if not imported:
+            target_id = self._resolve_call_with_types(call_name, local_var_types, component_lookup)
+            if not target_id:
+                target_id = self._resolve_call_with_scope(call_name, component_id, component_lookup)
+            # A Go selector call cannot reach another language by a shared name.
+            if language == "go" and "." in call_name and target_id:
+                if not self._go_package_calls.is_go(target_id):
+                    target_id = None
         # Last resort for C#: an extension method called in instance form resolves
         # neither by receiver type nor by its dotted name. Match it by name and
         # receiver type against verified extension methods only.

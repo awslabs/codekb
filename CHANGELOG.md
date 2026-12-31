@@ -13,6 +13,15 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 ### Fixed
+- Go calls to a function of another package of the module (`store.Open()`)
+  had no call-graph edge, so `show_dependencies` and `trace_flow` stopped at
+  the package boundary. A call whose qualifier is an imported package is now
+  decided by the file's imports and `go.mod`: the import path picks the package
+  directory, and an alias or the package clause gives the qualifier. Such a
+  call no longer links to a same-named type or method found elsewhere, and it
+  gets no edge when the target is not certain (another module,
+  build-constrained files). A Go dotted call also no longer links to a
+  component of another language.
 - Upgraded `fastapi` to 0.168.3 to address
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
