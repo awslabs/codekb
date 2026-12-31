@@ -240,8 +240,12 @@ class PythonParser(BaseLanguageParser):
                 if right_node.type == "lambda":
                     is_function = True
                     parameters = self._extract_lambda_parameters(right_node, source_lines)
-                elif right_node.type in ["identifier", "attribute"] and self._is_function_reference(
-                    right_node, source_lines
+                elif (
+                    right_node.type in ["identifier", "attribute"]
+                    and self._is_function_reference(right_node, source_lines)
+                    # A local the function never calls holds a value:
+                    # `method = request.method` is not a method.
+                    and not self._is_uncalled_local(node, variable_name, source_lines)
                 ):
                     is_function = True
 
@@ -298,3 +302,31 @@ class PythonParser(BaseLanguageParser):
             return any(indicator in text for indicator in function_indicators)
         except Exception:
             return False
+
+    def _is_uncalled_local(self, node: Any, name: str, source_lines: List[str]) -> bool:
+        """True for a local of a def that nothing inside that def calls.
+
+        A name declared ``global`` or ``nonlocal`` there is not a local. A local
+        that is called keeps the name check, so the call graph still reaches it.
+        """
+        scope = node.parent
+        while scope and scope.type not in ("function_definition", "class_definition"):
+            scope = scope.parent
+        if not scope or scope.type != "function_definition":
+            return False
+        stack = [scope]
+        while stack:
+            current = stack.pop()
+            if current.type == "call":
+                names = [current.child_by_field_name("function")]
+            elif current.type in ("global_statement", "nonlocal_statement"):
+                names = current.children
+            else:
+                names = []
+            if any(
+                n.type == "identifier" and self._get_node_text(n, source_lines) == name
+                for n in names
+            ):
+                return False
+            stack.extend(current.children)
+        return True
