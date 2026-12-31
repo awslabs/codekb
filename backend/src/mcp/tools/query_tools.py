@@ -11,8 +11,10 @@ from ...core.models import SPACE_SEP
 from ...core.prompt_spotlighting import wrap_external, wrap_external_fields
 from .common import (
     filter_readable_spaces,
+    gate_service_hyperspace,
     gate_space_read,
     parse_component_input,
+    service_hyperspace_grant,
     with_error_handling,
 )
 
@@ -335,7 +337,7 @@ async def list_spaces(offset: int = 0, ctx: Context = None) -> str:
 
 
 @with_error_handling
-async def list_hyperspaces(offset: int = 0) -> str:
+async def list_hyperspaces(offset: int = 0, ctx: Context = None) -> str:
     """List available hyperspaces (compact), one bounded page at a time.
 
     A hyperspace is a named group of 1 or more spaces. Returns a compact summary
@@ -351,7 +353,10 @@ async def list_hyperspaces(offset: int = 0) -> str:
         offset: Number of hyperspaces to skip from the start of the ordered list (default 0).
     """
     codekb_service = CodeKBService.instance()
+    grant = await asyncio.to_thread(service_hyperspace_grant, ctx)
     results = codekb_service.list_hyperspaces()
+    if grant is not None:
+        results = [h for h in results if h.get("hyperspace_id") in grant]
     page = _paginate(
         results, offset, _HYPERSPACE_SUMMARY_FIELDS, "hyperspace_id", "get_hyperspace_details"
     )
@@ -375,7 +380,7 @@ async def get_space_details(space_id: str, ctx: Context = None) -> str:
 
 
 @with_error_handling
-async def get_hyperspace_details(hyperspace_id: str) -> str:
+async def get_hyperspace_details(hyperspace_id: str, ctx: Context = None) -> str:
     """Get detailed information about a specific hyperspace, enriched with space summaries.
 
     Returns hyperspace config along with current status and component counts
@@ -386,7 +391,9 @@ async def get_hyperspace_details(hyperspace_id: str) -> str:
     """
     # Details are signed-in — parity with REST GET /hyperspaces/{id}. Only the
     # member CONTENT paths (overview, semantic search) are gated; membership
-    # metadata (ids, status, counts) is not content.
+    # metadata (ids, status, counts) is not content. A service client only sees
+    # the hyperspaces it is associated with.
+    await asyncio.to_thread(gate_service_hyperspace, ctx, hyperspace_id)
     codekb_service = CodeKBService.instance()
     return json.dumps(
         wrap_external_fields(codekb_service.get_hyperspace(hyperspace_id)), default=str

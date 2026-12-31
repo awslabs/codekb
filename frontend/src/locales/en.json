@@ -14,7 +14,8 @@
     "language": "Language",
     "appTitle": "CodeKB",
     "logoAlt": "CodeKB",
-    "user": "User"
+    "user": "User",
+    "serviceClients": "Service clients"
   },
   "common": {
     "breadcrumbRoot": "CodeKB",
@@ -323,6 +324,8 @@
       "signInBody": "CodeKB authenticates users with OAuth 2.0 / OIDC through Amazon Cognito. Cognito can federate to your own identity provider, so each deployment can plug in its own corporate sign-in. Sign-in is optional and off by default when you self-host: the shipped configuration runs with authentication disabled and bound to localhost, so you turn on Cognito (the reference CDK wires it for you) or put your own identity provider in front before exposing CodeKB beyond your machine.",
       "assistantTitle": "Connecting an AI assistant (MCP)",
       "assistantBody": "The MCP endpoint is OAuth-protected. Your IDE assistant runs a standard OAuth sign-in the first time it connects, handled by a built-in proxy, so you do not manage tokens by hand.",
+      "serviceClientsTitle": "Connecting another system (service clients)",
+      "serviceClientsBody": "A system with no person to sign in, such as another platform's agents, connects to the MCP endpoint as a service client. An administrator creates one on the Service clients page and chooses the hyperspaces it may read; the secret is shown once. The client can't use the REST API or the Web UI, can't change anything, and sees only the public spaces in those hyperspaces.",
       "privateTitle": "Accessing private repositories",
       "privateBody": "Private-repo ingestion is separate from sign-in and does not use an OAuth app flow. You save a personal access token for your Git provider (GitHub by default; GitLab and Bitbucket when your deployment enables them). The token is stored encrypted, is never shown back to you, and is scoped to your account."
     },
@@ -1054,5 +1057,48 @@
       "invalidate_caches": "Invalidate caches",
       "mark_overviews_stale": "Mark overviews stale"
     }
+  },
+  "serviceClients": {
+    "title": "Service clients",
+    "description": "Machine identities that read CodeKB over MCP, each limited to the hyperspaces you choose. They see only the public spaces in those hyperspaces and cannot change anything.",
+    "disabled": "Service clients are not enabled on this deployment.",
+    "adminsOnly": "Only CodeKB administrators can manage service clients.",
+    "loading": "Loading service clients...",
+    "emptyTitle": "No service clients",
+    "emptyBody": "Create one to let another system read CodeKB over MCP.",
+    "create": "Create service client",
+    "editHyperspaces": "Edit hyperspaces",
+    "revoke": "Revoke",
+    "save": "Save",
+    "done": "Done",
+    "colName": "Name",
+    "colClientId": "Client ID",
+    "colHyperspaces": "Hyperspaces",
+    "colCreated": "Created",
+    "hyperspaceMissing": "{{id}} (deleted)",
+    "spaceCount_one": "{{count}} space",
+    "spaceCount_other": "{{count}} spaces",
+    "createHeader": "Create service client",
+    "editHeader": "Hyperspaces for {{name}}",
+    "fieldName": "Name",
+    "fieldNameHelp": "The system that will call CodeKB, for example \"Release agents\".",
+    "fieldHyperspaces": "Hyperspaces",
+    "fieldHyperspacesHelp": "The client can read the public spaces in these hyperspaces, and nothing else.",
+    "fieldHyperspacesPlaceholder": "Choose hyperspaces",
+    "createdHeader": "Service client {{name}} created",
+    "secretOnce": "Copy the secret now. It is shown only once; if you lose it, revoke this client and create a new one.",
+    "clientSecret": "Client secret",
+    "basicCredentials": "Basic credentials",
+    "basicCredentialsHelp": "base64(client_id:client_secret). Store it as the CODEKB_CLIENT_CREDENTIALS secret of the MCP server below.",
+    "mcpJson": "MCP server configuration",
+    "mcpJsonHelp": "For clients that send fixed headers, such as an agent platform's MCP settings. CodeKB exchanges the credentials for a short-lived token and renews it.",
+    "oauthDetails": "OAuth client credentials",
+    "oauthDetailsHelp": "For clients that fetch their own token, such as an AgentCore Gateway target.",
+    "flashUpdated": "Updated the hyperspaces of {{name}}.",
+    "flashDeleted": "Revoked {{name}}.",
+    "saveFailed": "Could not save the service client.",
+    "deleteFailed": "Could not revoke the service client.",
+    "revokeHeader": "Revoke service client",
+    "revokeBody": "Revoke {{name}}? It loses access within a minute, and its credentials stop working for good."
   }
 }

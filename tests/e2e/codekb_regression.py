@@ -19,7 +19,8 @@
 #
 # Fast no-cost subset (read-only, makes no writes); phases, in order:
 #   readonly, negative, headers, git-space, git-credentials, queries, authz,
-#   upload, hyperspaces, mcp, refresh, agent, overview, hyperspace-overview
+#   upload, hyperspaces, service-clients, mcp, refresh, agent, overview,
+#   hyperspace-overview
 #   python3 codekb_regression.py --base-url http://localhost:8000 --phase readonly,negative,headers
 #
 # Reuse an already-analyzed space to iterate quickly on one phase (never deleted)
@@ -626,6 +627,8 @@ class Context:
     hyperspace_id: str | None = None
     authz_space_id: str | None = None
     created_git_space: bool = False
+    # A temporary service client; always revoked, also with --keep.
+    service_client_id: str | None = None
 
     # Facts learned along the way
     git_space_ready: bool = False
@@ -2821,6 +2824,279 @@ def _function_component_candidates(ctx: Context, limit: int = 12) -> list[str]:
     return [comp["name"] for comp in functions[:limit]]
 
 
+# ── Service clients ──────────────────────────────────────────────────────────
+
+
+class _FixedAuthClient(Client):
+    """A Client that sends one fixed Authorization header (Basic or Bearer)."""
+
+    def __init__(self, base_url: str, authorization: str, timeout: float = 60.0) -> None:
+        super().__init__(base_url, timeout=timeout)
+        self.authorization = authorization
+
+    def auth_headers(self) -> dict[str, str]:
+        return {"Authorization": self.authorization}
+
+
+def _mcp_status(client: Client) -> int:
+    """HTTP status of an MCP initialize: 200 on success, else the error code."""
+    try:
+        McpClient(client).initialize()
+        return 200
+    except CheckError as exc:
+        for code in ("401", "403", "503"):
+            if f"HTTP {code}" in str(exc):
+                return int(code)
+        raise
+
+
+def _client_credentials_token(token_url: str, client_id: str, secret: str, scope: str) -> str:
+    """Fetch a client-credentials token from Cognito, as a Gateway target does."""
+    import base64
+
+    basic = base64.b64encode(f"{client_id}:{secret}".encode()).decode()
+    data = urllib.parse.urlencode({"grant_type": "client_credentials", "scope": scope}).encode()
+    req = urllib.request.Request(
+        token_url,
+        data=data,
+        method="POST",
+        headers={
+            "Authorization": f"Basic {basic}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:  # nosec B310
+            return json.loads(resp.read())["access_token"]
+    except urllib.error.HTTPError as exc:
+        raise CheckError(f"token endpoint returned HTTP {exc.code}") from exc
+
+
+def _revoke_service_client(ctx: Context) -> None:
+    """Revoke the run's service client, if one is still registered."""
+    if not ctx.service_client_id:
+        return
+    cid = urllib.parse.quote(ctx.service_client_id)
+    with ctx.check("DELETE /api/service-clients/{id} revokes the client"):
+        expect_status(ctx.client.delete(f"/api/service-clients/{cid}"), 204)
+        ctx.service_client_id = None
+
+
+def phase_service_clients(ctx: Context) -> None:
+    """Service clients: hyperspace-scoped, MCP-only machine access.
+
+    Needs --token for a member of the deployment's admin group. A temporary
+    client is created for one hyperspace, exercised over MCP with both
+    ``Authorization: Basic`` (CodeKB exchanges it) and a ``Bearer`` token fetched
+    from Cognito (the AgentCore Gateway path), then revoked. The client is
+    always revoked, also with --keep, so no live secret outlives the run.
+    """
+    c, admin = ctx.console, ctx.client
+    c.heading("Service clients")
+    names = [
+        "POST /api/service-clients creates a client and returns the secret once",
+        "GET /api/service-clients lists the client without its secret",
+        "POST /api/service-clients rejects an unknown hyperspace",
+        "PUT/DELETE /api/service-clients/{id} return 404 for an unknown client",
+        "a non-admin is refused the management API",
+        "MCP initialize with Basic credentials",
+        "MCP list_hyperspaces shows only the client's hyperspace",
+        "MCP get_hyperspace_details denies another hyperspace",
+        "MCP list_spaces shows only the hyperspace's members",
+        "MCP get_space_details denies a space outside the hyperspace",
+        "MCP with a client-credentials Bearer token from Cognito",
+        "REST API refuses the client (Basic and Bearer)",
+        "MCP refuses a wrong client secret",
+        "PUT /api/service-clients/{id} replaces the hyperspaces",
+        "a revoked client is refused within the registry cache TTL",
+    ]
+
+    caps: dict = {}
+    with ctx.check("GET /api/service-clients/capabilities"):
+        caps = expect_dict(expect_status(admin.get("/api/service-clients/capabilities"), 200))
+        expect_keys(caps, "enabled", "is_admin")
+    if not caps.get("enabled"):
+        for name in names:
+            ctx.skip(name, "service clients are not enabled on this instance")
+        return
+    if not caps.get("is_admin"):
+        for name in names:
+            ctx.skip(name, "--token is not a member of the admin group")
+        return
+
+    # A hyperspace to grant, and its READY members; another one to deny.
+    granted: dict | None = None
+    other: dict | None = None
+    resp = admin.get("/api/hyperspaces")
+    hyperspaces = resp.json() if resp.status == 200 else []
+    ordered = sorted(
+        hyperspaces, key=lambda h: h.get("hyperspace_id") != ctx.hyperspace_id
+    )
+    for h in ordered:
+        spaces = h.get("spaces") or []
+        if granted is None and spaces and all(s.get("status") == "READY" for s in spaces):
+            granted = h
+        elif other is None:
+            other = h
+    if granted is None:
+        for name in names:
+            ctx.skip(name, "no hyperspace whose members are all READY")
+        return
+    members = set(granted.get("space_ids") or [])
+    outside = next(
+        (
+            s.get("space_id")
+            for s in (admin.get("/api/spaces").json() or [])
+            if s.get("space_id") not in members
+        ),
+        None,
+    )
+
+    created: dict = {}
+    with ctx.check(names[0]):
+        resp = expect_status(
+            admin.post(
+                "/api/service-clients",
+                json_body={
+                    "name": "codekb-regression",
+                    "hyperspace_ids": [granted["hyperspace_id"]],
+                },
+            ),
+            201,
+        )
+        created = expect_dict(resp)
+        expect_keys(created, "client_id", "client_secret", "basic_credentials", "scope", "token_url")
+        ctx.service_client_id = created["client_id"]
+        expect(
+            "no-store" in resp.headers.get("cache-control", ""),
+            "create response is cacheable",
+        )
+    if not ctx.service_client_id:
+        for name in names[1:]:
+            ctx.skip(name, "the service client was not created")
+        return
+
+    basic: Client | None = None
+    try:
+        cid = urllib.parse.quote(ctx.service_client_id)
+        with ctx.check(names[1]):
+            listed = expect_list(expect_status(admin.get("/api/service-clients"), 200))
+            mine = [x for x in listed if x.get("client_id") == ctx.service_client_id]
+            expect(len(mine) == 1, "created client not listed")
+            expect("client_secret" not in json.dumps(listed), "listing exposes a secret")
+
+        with ctx.check(names[2]):
+            body = {"name": "x", "hyperspace_ids": [MISSING_HYPERSPACE_ID]}
+            expect_status(admin.post("/api/service-clients", json_body=body), 400)
+
+        with ctx.check(names[3]):
+            put = {"hyperspace_ids": [granted["hyperspace_id"]]}
+            expect_status(admin.put("/api/service-clients/unknownclient0", json_body=put), 404)
+            expect_status(admin.delete("/api/service-clients/unknownclient0"), 404)
+
+        other_principal = _authz_other_client(ctx)
+        if other_principal is None:
+            ctx.skip(names[4], "--second-token not supplied")
+        else:
+            with ctx.check(names[4]):
+                other_caps = expect_dict(
+                    expect_status(other_principal.get("/api/service-clients/capabilities"), 200)
+                )
+                if other_caps.get("is_admin"):
+                    raise Skipped("--second-token is also an administrator")
+                expect_status(other_principal.get("/api/service-clients"), 403)
+
+        basic = _FixedAuthClient(
+            admin.base_url, f"Basic {created['basic_credentials']}", timeout=admin.timeout
+        )
+        if ctx.authz_enforced is False:
+            with ctx.check(names[5]):
+                expect(
+                    _mcp_status(basic) == 401,
+                    "service client accepted with authorization off",
+                )
+            for name in names[6:13]:
+                ctx.skip(name, "service clients are refused when authorization is off")
+        else:
+            mcp = McpClient(basic)
+            with ctx.check(names[5]):
+                mcp.initialize()
+
+            with ctx.check(names[6]):
+                page = json.loads(mcp.call_tool("list_hyperspaces", {}))
+                ids = {h.get("hyperspace_id") for h in page.get("items", [])}
+                expect(ids == {granted["hyperspace_id"]}, f"listed hyperspaces {sorted(ids)}")
+
+            if other is None:
+                ctx.skip(names[7], "only one hyperspace on this instance")
+            else:
+                with ctx.check(names[7]):
+                    out = mcp.call_tool(
+                        "get_hyperspace_details", {"hyperspace_id": other["hyperspace_id"]}
+                    )
+                    expect("access" in out.lower(), f"expected a denial, got {out[:120]}")
+
+            with ctx.check(names[8]):
+                page = json.loads(mcp.call_tool("list_spaces", {}))
+                ids = {s.get("space_id") for s in page.get("items", [])}
+                expect(ids and ids <= members, f"listed spaces {sorted(ids)} not within {sorted(members)}")
+
+            if outside is None:
+                ctx.skip(names[9], "every space on this instance is in the hyperspace")
+            else:
+                with ctx.check(names[9]):
+                    out = mcp.call_tool("get_space_details", {"space_id": outside})
+                    expect("access" in out.lower(), f"expected a denial, got {out[:120]}")
+
+            bearer: Client | None = None
+            with ctx.check(names[10]):
+                token = _client_credentials_token(
+                    created["token_url"], created["client_id"],
+                    created["client_secret"], created["scope"],
+                )
+                bearer = _FixedAuthClient(admin.base_url, f"Bearer {token}", timeout=admin.timeout)
+                McpClient(bearer).initialize()
+
+            with ctx.check(names[11]):
+                expect_status(basic.get("/api/spaces"), 401)
+                if bearer is not None:
+                    expect_status(bearer.get("/api/spaces"), 401)
+
+            with ctx.check(names[12]):
+                import base64
+
+                wrong = base64.b64encode(f"{created['client_id']}:wrong".encode()).decode()
+                bad = _FixedAuthClient(admin.base_url, f"Basic {wrong}", timeout=admin.timeout)
+                expect(_mcp_status(bad) == 401, "wrong secret was accepted")
+
+        with ctx.check(names[13]):
+            target = other or granted
+            resp = admin.put(
+                f"/api/service-clients/{cid}",
+                json_body={"hyperspace_ids": [target["hyperspace_id"]]},
+            )
+            expect(
+                expect_dict(expect_status(resp, 200)).get("hyperspace_ids")
+                == [target["hyperspace_id"]],
+                "hyperspaces not replaced",
+            )
+    finally:
+        _revoke_service_client(ctx)
+
+    if ctx.authz_enforced is False or basic is None:
+        ctx.skip(names[14], "the client was never used over MCP")
+        return
+    with ctx.check(names[14]):
+        deadline = time.time() + 90
+        status = 200
+        while time.time() < deadline:
+            status = _mcp_status(basic)
+            if status == 401:
+                break
+            time.sleep(5)
+        expect(status == 401, f"revoked client still accepted (HTTP {status})")
+
+
 def phase_mcp(ctx: Context) -> None:
     c = ctx.console
     c.heading("MCP tools (streamable HTTP)")
@@ -3051,6 +3327,9 @@ def phase_teardown(ctx: Context) -> None:
     c, client = ctx.console, ctx.client
     c.heading("Teardown")
 
+    # A live client secret must never outlive the run, --keep or not.
+    _revoke_service_client(ctx)
+
     if ctx.args.keep:
         c.note("--keep set; leaving created resources in place")
         for label, sid in (
@@ -3183,6 +3462,7 @@ PHASES: list[Phase] = [
     Phase("authz", lambda ctx: phase_authz(ctx), "git-permission space authorization deny/allow contract"),
     Phase("upload", lambda ctx: phase_upload_space(ctx), "presigned upload flow end to end"),
     Phase("hyperspaces", lambda ctx: phase_hyperspaces(ctx), "hyperspace CRUD"),
+    Phase("service-clients", lambda ctx: phase_service_clients(ctx), "hyperspace-scoped MCP service clients (needs an admin --token)"),
     Phase("mcp", lambda ctx: phase_mcp(ctx), "MCP transport and tools, incl. source reads"),
     Phase("refresh", lambda ctx: phase_refresh(ctx), "space refresh"),
     Phase("agent", lambda ctx: phase_agent(ctx), "agent chat, multi-turn, SSE (Bedrock)"),

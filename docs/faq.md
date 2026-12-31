@@ -3,6 +3,7 @@
 - [How much does CodeKB cost to run?](#how-much-does-codekb-cost-to-run)
 - [How large a codebase can it handle, and how big should the container be?](#how-large-a-codebase-can-it-handle-and-how-big-should-the-container-be)
 - [Can several people share one instance?](#can-several-people-share-one-instance)
+- [How does another system connect without a browser sign-in?](#how-does-another-system-connect-without-a-browser-sign-in)
 - [How do I analyze a private repository?](#how-do-i-analyze-a-private-repository)
 - [My repository changed. Do I have to analyze it again?](#my-repository-changed-do-i-have-to-analyze-it-again)
 - [How do exclusion patterns work?](#how-do-exclusion-patterns-work)
@@ -45,6 +46,15 @@ sees the spaces their Git access allows
 ([space authorization](security.md#space-authorization)). Analyses share the
 instance's CPU, memory and Bedrock quota, so several large ones at once slow each
 other down.
+
+### How does another system connect without a browser sign-in?
+
+Create a [service client](mcp.md#service-clients) for it. An administrator does
+this on the **Service clients** page and chooses the hyperspaces the system may
+read. The system then calls the MCP endpoint with the client's credentials,
+either as a fixed `Authorization: Basic` header or with its own OAuth
+client-credentials token. It can't use the REST API or the Web UI, can't change
+anything, and sees only the public spaces in those hyperspaces.
 
 ### How do I analyze a private repository?
 

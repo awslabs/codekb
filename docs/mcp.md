@@ -34,11 +34,45 @@ authorization then opens your browser, you sign in with the same account as the
 Web UI, and the client stores the token. CodeKB only accepts sign-in callbacks
 to `localhost`, which is what desktop MCP clients use.
 
-A client that doesn't support MCP authorization can't connect to a deployment
-with sign-in on.
+A client that doesn't support MCP authorization, or a system with no person to
+sign in, connects as a [service client](#service-clients) instead.
 
 What you can see over MCP follows [space authorization](security.md#space-authorization),
 the same as in the Web UI.
+
+## Service clients
+
+A system that can't sign in through a browser, such as another platform's
+agents, connects as a **service client**. An administrator creates one on the
+**Service clients** page and chooses the hyperspaces it may read. The page shows
+the client secret once, with the configuration to copy.
+
+A service client authenticates in one of two ways:
+
+- **Fixed header.** For clients that can only send fixed headers. CodeKB
+  exchanges the client id and secret for a short-lived token at the Cognito token
+  endpoint and renews it before it expires:
+
+  ```json
+  {
+    "codekb": {
+      "type": "http",
+      "url": "https://<your-codekb-host>/mcp/mcp",
+      "headers": { "Authorization": "Basic ${CODEKB_CLIENT_CREDENTIALS}" }
+    }
+  }
+  ```
+
+  `CODEKB_CLIENT_CREDENTIALS` is `base64(client_id:client_secret)`. Keep it in
+  the client's secret store, not in the configuration file.
+- **OAuth client credentials.** For clients that fetch their own token, such as
+  an AgentCore Gateway target: request a token from the token endpoint with the
+  client id, the secret and the scope the page shows, and send it as
+  `Authorization: Bearer <token>`.
+
+A service client can only call the MCP endpoint, can't change anything, and reads
+only the public spaces that are members of its hyperspaces. See
+[Service clients](security.md#service-clients) for the security model.
 
 ## Tools
 

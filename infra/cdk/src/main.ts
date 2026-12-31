@@ -363,6 +363,8 @@ const service = new ServiceStack(app, `${resourcePrefix}-service`, {
   cognitoDomainUrl: auth?.cognitoDomainUrl,
   cognitoMcpClientId: auth?.mcpClientId,
   cognitoIdpName: auth?.idpName,
+  serviceClientScope: auth?.serviceClientScope,
+  adminGroupName: auth?.adminGroupName,
   cognitoAppClientIds,
   requireAuthorization,
   spaBuildArgs,

@@ -76,6 +76,15 @@ aws cognito-idp admin-set-user-password --user-pool-id <id> --username <email> \
   --password '<password>' --permanent --region <region>
 ```
 
+To let a user manage [service clients](mcp.md#service-clients), add them to the
+admin group, `<prefix>-admins` (the Auth stack's `AdminGroupName` output). They
+see the **Service clients** page after signing in again:
+
+```bash
+aws cognito-idp admin-add-user-to-group --user-pool-id <id> --username <email> \
+  --group-name <prefix>-admins --region <region>
+```
+
 Verify the deployment before sharing it:
 
 1. Open the app URL and sign in as the user you created.
@@ -125,7 +134,7 @@ lowercased with a leading `aws` removed, plus the stage, so the defaults give
 | --- | --- |
 | `…-storage` | Knowledge-base bucket, S3 access-log bucket, and S3 Vectors index. Skipped when you reuse storage. Retained on delete |
 | `…-auth-secret` | Secrets Manager secret for an OIDC client secret. Only with OIDC federation on a new pool. Retained on delete |
-| `…-auth` | Web and MCP app clients; for a new deployment, also the Cognito user pool and hosted-UI domain. With a reused pool, imports the pool and creates only the clients |
+| `…-auth` | Web and MCP app clients, the `<prefix>/mcp.read` service-client scope and the `<prefix>-admins` group; for a new deployment, also the Cognito user pool and hosted-UI domain. With a reused pool, imports the pool and creates only these |
 | `…-guardrail` | Bedrock guardrail, in `CODEKB_BEDROCK_REGION` |
 | `…-service` | ECS Fargate service, internal ALB, KMS key for Git tokens |
 | `…-waf` | CloudFront WebACL, in `us-east-1`. Includes a limit of 1,000 requests per 5 minutes per IP address |
@@ -220,6 +229,17 @@ these items leaves a security gap, not just a broken deploy.
 
 4. An image built with `VITE_AUTH_ENABLED=true`, `VITE_COGNITO_DOMAIN` and
    `VITE_COGNITO_CLIENT_ID=<web-client-id>`. Without them the UI has no sign-in.
+
+5. Optional, for [service clients](mcp.md#service-clients): a resource server in
+   the pool with one scope (the CDK uses identifier `<prefix>` and scope
+   `mcp.read`), a group for the administrators, and these settings. The
+   container role also needs `cognito-idp:CreateUserPoolClient` and
+   `cognito-idp:DeleteUserPoolClient` on the pool.
+
+   ```bash
+   CODEKB_SERVICE_CLIENT_SCOPE=<resource-server-id>/mcp.read
+   CODEKB_ADMIN_GROUP=<admin-group-name>
+   ```
 
 If the pool ID or the client IDs are missing, protected `/api` routes and the
 MCP endpoint return 503. Never turn sign-in off behind an authenticating proxy

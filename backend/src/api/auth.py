@@ -197,6 +197,14 @@ class UserIdentity:
     sub: str | None = None  # immutable Cognito user ID — use for authorization
     given_name: str | None = None
     family_name: str | None = None
+    # Cognito groups from the verified token (``cognito:groups``).
+    groups: frozenset[str] = frozenset()
+    # Set only for a service client (client-credentials token): its app client id.
+    service_client_id: str | None = None
+
+    @property
+    def is_service(self) -> bool:
+        return self.service_client_id is not None
 
     @property
     def display_name(self) -> str:
@@ -233,6 +241,10 @@ def _extract_identity(claims: dict, verified: bool = False) -> Optional[UserIden
         return None
 
     sub = claims.get("sub")  # immutable user identifier
+    raw_groups = claims.get("cognito:groups") or []
+    groups = frozenset(g for g in raw_groups if isinstance(g, str)) if isinstance(
+        raw_groups, list
+    ) else frozenset()
 
     # ID token path — has email directly
     email = claims.get("email")
@@ -249,6 +261,7 @@ def _extract_identity(claims: dict, verified: bool = False) -> Optional[UserIden
             sub=sub,
             given_name=claims.get("given_name"),
             family_name=claims.get("family_name"),
+            groups=groups,
         )
 
     # Access token path — no email claim. Use the username alias as the identity;
@@ -256,9 +269,48 @@ def _extract_identity(claims: dict, verified: bool = False) -> Optional[UserIden
     username = claims.get("username", "")
     if username:
         alias = username.split("_", 1)[-1] if "_" in username else username
-        return UserIdentity(email=alias, sub=sub)
+        return UserIdentity(email=alias, sub=sub, groups=groups)
 
     return None
+
+
+def _service_identity(claims: dict) -> Optional[UserIdentity]:
+    """Identity for a verified client-credentials access token, or None.
+
+    Accepted only when service clients are enabled, space authorization is on
+    (it is what scopes a client to its hyperspaces), the token has no user
+    (``username``), carries the service scope, and its client is registered.
+    """
+    from ..authz.startup import require_authorization
+    from ..serviceclients import is_enabled, service_scope
+    from ..serviceclients.registry import get_registry
+
+    client_id = claims.get("client_id")
+    if not is_enabled():
+        return None
+    if not require_authorization():
+        logger.warning(
+            "JWT rejected: service client %s refused because "
+            "CODEKB_REQUIRE_AUTHORIZATION is off",
+            client_id,
+        )
+        return None
+    if claims.get("username"):
+        return None
+    scopes = str(claims.get("scope") or "").split()
+    if service_scope() not in scopes:
+        logger.warning(f"JWT rejected: service client '{client_id}' token lacks the service scope")
+        return None
+    record = get_registry().get(client_id) if client_id else None
+    if record is None:
+        logger.warning(f"JWT rejected: client_id '{client_id}' is not a registered service client")
+        return None
+    return UserIdentity(
+        email=f"service:{record.get('name') or client_id}",
+        # Prefixed so a service identity can never equal a user's Cognito sub.
+        sub=f"service:{client_id}",
+        service_client_id=client_id,
+    )
 
 
 def verify_token(token: str) -> Optional[UserIdentity]:
@@ -331,10 +383,14 @@ def verify_token(token: str) -> Optional[UserIdentity]:
             else:  # access token
                 client_id = claims.get("client_id")
                 if client_id not in _COGNITO_APP_CLIENT_IDS:
-                    logger.warning(
-                        f"JWT rejected: access token client_id '{client_id}' not in allowed client IDs"
-                    )
-                    return None
+                    # Not a user-facing app client: only a registered service
+                    # client with the service scope may use it.
+                    service = _service_identity(claims)
+                    if service is None:
+                        logger.warning(
+                            f"JWT rejected: access token client_id '{client_id}' not in allowed client IDs"
+                        )
+                    return service
         elif _REQUIRE_AUTH:
             # Unreachable via HTTP (startup fails closed first), but ensures no
             # caller can accept a token whose audience was never checked.
@@ -385,6 +441,15 @@ def get_current_user(request: Request) -> UserIdentity | None:
     token = ""  # nosec B105
     if auth_header.startswith("Bearer "):
         token = auth_header[7:].strip()
+    elif auth_header[:6].lower() == "basic ":
+        # Service client id + secret, exchanged for a Cognito token (MCP only).
+        if not _jwks_client or not is_mcp_path(request.url.path):
+            return None
+        from ..serviceclients.cognito import exchange_basic_credentials
+
+        token = exchange_basic_credentials(auth_header[6:]) or ""
+        if not token:
+            return None
     elif auth_header.count(".") == 2:
         # A bare JWT (header.payload.signature) with no auth scheme.
         token = auth_header
@@ -392,7 +457,15 @@ def get_current_user(request: Request) -> UserIdentity | None:
         if _jwks_client:
             # Auth enforced: verify signature.
             # This is the ONLY path that can establish identity.
-            return verify_token(token)
+            user = verify_token(token)
+            if user is not None and user.is_service and not is_mcp_path(request.url.path):
+                # Service clients are MCP-only: no REST API, no Web UI.
+                logger.info(
+                    f"service client {user.service_client_id} refused on "
+                    f"{request.url.path}: service clients may only call MCP"
+                )
+                return None
+            return user
         elif unverified_allowed:
             # Local dev: unverified decode
             claims = _decode_jwt_payload(token)
@@ -436,6 +509,30 @@ def require_current_user(request: Request) -> UserIdentity:
             f"(path={request.url.path}, method={request.method})"
         )
         raise HTTPException(status_code=401, detail="Authentication required")
+    return user
+
+
+def is_admin(user: Optional[UserIdentity]) -> bool:
+    """True for a signed-in person in the ``CODEKB_ADMIN_GROUP`` Cognito group.
+
+    The group comes from the verified token's ``cognito:groups`` claim. A
+    service client is never an administrator, and with no group configured
+    nobody is.
+    """
+    from ..serviceclients import admin_group
+
+    group = admin_group()
+    return bool(user and not user.is_service and group and group in user.groups)
+
+
+def require_admin(request: Request) -> UserIdentity:
+    """Like require_current_user, but raises HTTP 403 unless the caller is an admin."""
+    from fastapi import HTTPException
+
+    user = require_current_user(request)
+    if not is_admin(user):
+        logger.info(f"admin access denied (path={request.url.path}, method={request.method})")
+        raise HTTPException(status_code=403, detail="Administrator access required.")
     return user
 
 
