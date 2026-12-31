@@ -38,6 +38,11 @@ _CACHE_MAX_ENTRIES = 256
 _EXCHANGE_TIMEOUT_SECONDS = 5
 _MAX_SECRET_LENGTH = 512
 
+# The exchange's log lines name the event ("token exchange") and record only the
+# client id (a public identifier), the HTTP status, the OAuth error code or an
+# exception type, never the secret or a token; the nosemgrep markers below say
+# so for the logger-credential-disclosure rule, which matches on the word.
+
 _NAME_SLUG_RE = re.compile(r"[^a-z0-9-]+")
 
 
@@ -175,15 +180,14 @@ def _request_token(client_id: str, secret: str) -> Optional[tuple[str, int]]:
             timeout=_EXCHANGE_TIMEOUT_SECONDS,
         )
     except httpx.HTTPError as e:
-        logger.warning("service client token exchange failed: %s", type(e).__name__)
+        logger.warning("service client token exchange failed: %s", type(e).__name__)  # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
         return None
     if resp.status_code != 200:
-        error_code = "unknown"
         try:
             error_code = resp.json().get("error", "unknown")
-        except Exception:
-            pass
-        logger.info(
+        except (ValueError, AttributeError):
+            error_code = "unparseable"
+        logger.info(  # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
             "service client token exchange refused: client=%s status=%s error=%s",
             client_id,
             resp.status_code,
@@ -210,7 +214,7 @@ def exchange_basic_credentials(value: str) -> Optional[str]:
         return None
     client_id, secret = parsed
     if get_registry().get(client_id) is None:
-        logger.info("service client token exchange refused: unregistered client=%s", client_id)
+        logger.info("service client token exchange refused: unregistered client=%s", client_id)  # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
         return None
 
     key = _TokenCache.key(client_id, secret)
