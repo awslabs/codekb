@@ -303,13 +303,22 @@ export default function HyperspaceDetail() {
       .catch(() => {});
   }, []);
 
+  // Re-seed only when the saved membership changes (load, save, an edit elsewhere),
+  // not on every new hyperspace object: the overview poll below refetches it
+  // while a run is in progress, and each progress update would otherwise
+  // discard the user's unsaved member changes.
+  const savedMembersKey = hyperspace
+    ? // Sorted: saving treats membership as a set, so a new order is not a change.
+      JSON.stringify([hyperspace.hyperspace_id, [...hyperspace.space_ids].sort()])
+    : null;
   useEffect(() => {
     if (!hyperspace) return;
     setMemberIds(hyperspace.space_ids);
     setBaseline({ ids: hyperspace.space_ids });
     setMemberSelection([]);
     setAddSelection([]);
-  }, [hyperspace]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedMembersKey]);
 
   const showError = (msg: string) =>
     setFlash([{ type: "error", content: msg, dismissible: true, onDismiss: () => setFlash([]) }]);

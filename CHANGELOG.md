@@ -13,6 +13,9 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 ### Fixed
+- On the Hyperspace page, unsaved member changes were discarded each time an
+  overview generation reported progress. The member list is now re-read only
+  when the saved membership changes.
 - Upgraded `fastapi` to 0.168.3 to address
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
