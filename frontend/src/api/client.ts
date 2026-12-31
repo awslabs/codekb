@@ -396,6 +396,32 @@ export interface GitCredentialStatus {
   status: string;
 }
 
+/** A machine identity that reads CodeKB over MCP (no secret). */
+export interface ServiceClient {
+  client_id: string;
+  name: string;
+  hyperspace_ids: string[];
+  created_at?: string;
+  created_by?: string;
+  updated_at?: string;
+  updated_by?: string;
+}
+
+/** Returned once, when a service client is created. */
+export interface CreatedServiceClient extends ServiceClient {
+  client_secret: string;
+  /** base64(client_id:client_secret), for `Authorization: Basic ...`. */
+  basic_credentials: string;
+  scope: string;
+  token_url: string | null;
+  mcp_url: string | null;
+}
+
+export interface ServiceClientCapabilities {
+  enabled: boolean;
+  is_admin: boolean;
+}
+
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = getAccessToken();
@@ -416,6 +442,8 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   if (!res.ok) {
     throw await errorFromResponse(res);
   }
+  // 204 No Content has no body to parse.
+  if (res.status === 204) return undefined as T;
   return res.json();
 }
 
@@ -573,6 +601,26 @@ export const api = {
 
   // Per-user git credentials. Tokens are write-only: sent on save,
   // never returned by the API.
+  getServiceClientCapabilities: () =>
+    request<ServiceClientCapabilities>("/service-clients/capabilities"),
+
+  listServiceClients: () => request<ServiceClient[]>("/service-clients"),
+
+  createServiceClient: (name: string, hyperspaceIds: string[]) =>
+    request<CreatedServiceClient>("/service-clients", {
+      method: "POST",
+      body: JSON.stringify({ name, hyperspace_ids: hyperspaceIds }),
+    }),
+
+  updateServiceClient: (clientId: string, hyperspaceIds: string[]) =>
+    request<ServiceClient>(`/service-clients/${encodeURIComponent(clientId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ hyperspace_ids: hyperspaceIds }),
+    }),
+
+  deleteServiceClient: (clientId: string) =>
+    request<void>(`/service-clients/${encodeURIComponent(clientId)}`, { method: "DELETE" }),
+
   listGitCredentials: () => request<GitCredential[]>("/user-profile/gitcreds"),
 
   saveGitCredential: (provider: string, payload: { username: string; token: string }) =>

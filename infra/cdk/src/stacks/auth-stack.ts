@@ -117,6 +117,14 @@ export class AuthStack extends cdk.Stack {
    * straight to an external IdP.
    */
   public readonly idpName: string | undefined;
+  /**
+   * OAuth scope a service client's client-credentials token must carry,
+   * `<resourcePrefix>/mcp.read`. Service clients are created at runtime from the
+   * Service clients page; this stack only defines the scope they are granted.
+   */
+  public readonly serviceClientScope: string;
+  /** Cognito group whose members manage service clients. */
+  public readonly adminGroupName: string;
 
   constructor(scope: Construct, id: string, props: AuthStackProps) {
     super(scope, id, props);
@@ -340,6 +348,28 @@ export class AuthStack extends cdk.Stack {
       this.cognitoDomainUrl = `https://${props.domainPrefix}.auth.${this.region}.amazoncognito.com`;
     }
 
+    // ── Service clients (machine access over MCP) ────────────────────────
+    // A resource server with one read scope for client-credentials tokens, and
+    // the admin group that may create service clients. Both are named after
+    // the deployment so an adopted pool can host several deployments.
+    const serviceScope = new cognito.ResourceServerScope({
+      scopeName: "mcp.read",
+      scopeDescription: "Read CodeKB spaces over MCP as a service client",
+    });
+    this.userPool.addResourceServer("ServiceResourceServer", {
+      identifier: props.resourcePrefix,
+      userPoolResourceServerName: `${props.resourcePrefix}-service-clients`,
+      scopes: [serviceScope],
+    });
+    this.serviceClientScope = `${props.resourcePrefix}/${serviceScope.scopeName}`;
+
+    this.adminGroupName = `${props.resourcePrefix}-admins`;
+    new cognito.CfnUserPoolGroup(this, "AdminsGroup", {
+      userPoolId: this.userPool.userPoolId,
+      groupName: this.adminGroupName,
+      description: "CodeKB administrators: manage service clients",
+    });
+
     this.userPoolId = this.userPool.userPoolId;
     this.userPoolClientId = this.userPoolClient.userPoolClientId;
 
@@ -352,6 +382,10 @@ export class AuthStack extends cdk.Stack {
       value: this.cognitoDomainUrl,
     });
     new cdk.CfnOutput(this, "McpClientId", { value: this.mcpClientId });
+    new cdk.CfnOutput(this, "ServiceClientScope", {
+      value: this.serviceClientScope,
+    });
+    new cdk.CfnOutput(this, "AdminGroupName", { value: this.adminGroupName });
     // CloudFormation rejects an empty output value, so only emit when set. The
     // deploy script reads this (empty when absent) for the SPA's IdP hint.
     if (this.idpName) {

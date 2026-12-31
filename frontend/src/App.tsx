@@ -12,6 +12,7 @@ import SpaceDetail from "./pages/SpaceDetail";
 import Overview from "./pages/Overview";
 import Settings from "./pages/Settings";
 import GitCredentials from "./pages/GitCredentials";
+import ServiceClients from "./pages/ServiceClients";
 import GlobalSearch from "./pages/GlobalSearch";
 import AgentChat from "./pages/AgentChat";
 import Hyperspaces from "./pages/Hyperspaces";
@@ -133,6 +134,9 @@ function Shell() {
   const location = useLocation();
   const [user, setUser] = useState(getUser());
   const [agentHopperEnabled, setAgentHopperEnabled] = useState(true);
+  // The Service clients link is shown to administrators only (the page and the
+  // API enforce it again).
+  const [canManageServiceClients, setCanManageServiceClients] = useState(false);
 
   useEffect(() => {
     setUser(getUser());
@@ -144,6 +148,25 @@ function Shell() {
       .then((c) => setAgentHopperEnabled(c.agent_hopper_enabled ?? true))
       .catch(() => {});
   }, []);
+
+  // Re-checked whenever the signed-in user changes: the shell is already
+  // mounted on /auth/callback before the token exists, so a mount-only check
+  // would hide the link for the whole session after signing in.
+  const signedInAs = user?.email ?? null;
+  useEffect(() => {
+    if (isAuthEnabled() && !signedInAs) {
+      setCanManageServiceClients(false);
+      return;
+    }
+    let current = true;
+    api
+      .getServiceClientCapabilities()
+      .then((c) => current && setCanManageServiceClients(c.enabled && c.is_admin))
+      .catch(() => current && setCanManageServiceClients(false));
+    return () => {
+      current = false;
+    };
+  }, [signedInAs]);
 
   const agentHopperLabel = t("nav.agentHopperCaption") ? (
     <span style={{ display: "inline-flex", flexDirection: "column" }}>
@@ -221,6 +244,9 @@ function Shell() {
               { type: "divider" },
               { type: "link", text: t("components.navGitCredentials"), href: "/git-creds" },
               { type: "link", text: t("nav.settings"), href: "/settings" },
+              ...(canManageServiceClients
+                ? [{ type: "link" as const, text: t("nav.serviceClients"), href: "/service-clients" }]
+                : []),
               { type: "divider" },
               { type: "link", text: t("nav.userGuide"), href: "/docs", info: <Icon name="status-info" /> },
             ]}
@@ -234,6 +260,7 @@ function Shell() {
             <Route path="/search" element={<GlobalSearch />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/git-creds" element={<GitCredentials />} />
+            <Route path="/service-clients" element={<ServiceClients />} />
             <Route path="/spaces/:spaceId" element={<SpaceDetail />} />
             <Route path="/agent" element={<AgentChat />} />
             <Route path="/hyperspaces" element={<Hyperspaces />} />

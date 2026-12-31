@@ -43,6 +43,8 @@ For sign-in settings, see [Deploying to AWS → Sign-in](deployment.md#sign-in).
 | --- | --- | --- |
 | `CODEKB_REQUIRE_AUTHENTICATION` | `true` | Only `false` for a [local setup](local.md). See [Security](security.md#sign-in) |
 | `CODEKB_REQUIRE_AUTHORIZATION` | `true` | `false` lets every signed-in user open every space. See [Security](security.md#space-authorization) |
+| `CODEKB_SERVICE_CLIENT_SCOPE` | unset | You want [service clients](mcp.md#service-clients). The OAuth scope their tokens must carry, e.g. `codekb-prod/mcp.read`. Needs `CODEKB_COGNITO_USER_POOL_ID`, `CODEKB_COGNITO_DOMAIN_URL` and authorization on. The CDK sets it |
+| `CODEKB_ADMIN_GROUP` | unset | Name of the Cognito group whose members manage service clients. Unset means nobody can. The CDK sets it to `<prefix>-admins` |
 | `CODEKB_GIT_CREDENTIALS_PROVIDERS` | `github` | Add `gitlab` or `bitbucket`, or set `NONE` for public repositories only. Any other value stops startup |
 | `CODEKB_GITHUB_CUSTOM_HOST`, `CODEKB_GITLAB_CUSTOM_HOST`, `CODEKB_BITBUCKET_CUSTOM_HOST` | unset | You run your own Git server, e.g. `https://github.example.com`. Add its host to `CODEKB_ALLOWED_GIT_HOSTS` too |
 | `CODEKB_ALLOW_PRIVATE_GIT_ADDRESSES` | `false` | Your Git server's name resolves to a private address |

@@ -14,7 +14,8 @@
     "language": "言語",
     "appTitle": "CodeKB",
     "logoAlt": "CodeKB",
-    "user": "ユーザー"
+    "user": "ユーザー",
+    "serviceClients": "サービスクライアント"
   },
   "common": {
     "breadcrumbRoot": "CodeKB",
@@ -321,6 +322,8 @@
       "signInBody": "CodeKB は、Amazon Cognito を通じた OAuth 2.0 / OIDC でユーザーを認証します。Cognito はお使いの ID プロバイダーとフェデレーションできるため、デプロイごとに社内のサインインを組み込めます。セルフホストの場合、サインインは任意で、デフォルトでは無効です。同梱の設定は認証を無効にして localhost にバインドして動作するため、お使いのマシンの外部に公開する前に、Cognito を有効にする（リファレンス CDK が設定します）か、独自の ID プロバイダーを前段に置いてください。",
       "assistantTitle": "AI アシスタントの接続（MCP）",
       "assistantBody": "MCP エンドポイントは OAuth で保護されています。IDE のアシスタントは初回接続時に標準の OAuth サインインを実行し、組み込みのプロキシが処理するため、トークンを手動で管理する必要はありません。",
+      "serviceClientsTitle": "別のシステムの接続 (サービスクライアント)",
+      "serviceClientsBody": "サインインする人がいないシステム (別のプラットフォームのエージェントなど) は、サービスクライアントとして MCP エンドポイントに接続します。管理者が「サービスクライアント」ページで作成し、読み取りを許可するハイパースペースを選択します。シークレットが表示されるのは一度だけです。クライアントは REST API と Web UI を使用できず、何も変更できず、それらのハイパースペース内のパブリックなスペースのみを参照できます。",
       "privateTitle": "プライベートリポジトリへのアクセス",
       "privateBody": "プライベートリポジトリの取り込みはサインインとは別で、OAuth アプリのフローは使用しません。お使いの Git プロバイダー用のパーソナルアクセストークンを保存します（デフォルトは GitHub で、デプロイで有効にしている場合は GitLab と Bitbucket も利用できます）。トークンは暗号化して保存され、再表示されることはなく、お客様のアカウントの範囲内でのみ使用されます。"
     },
@@ -1043,5 +1046,48 @@
       "invalidate_caches": "キャッシュの無効化",
       "mark_overviews_stale": "概要を古い状態にする"
     }
+  },
+  "serviceClients": {
+    "title": "サービスクライアント",
+    "description": "MCP 経由で CodeKB を読み取るマシン ID です。各クライアントは選択したハイパースペースに限定されます。対象はそれらのハイパースペース内のパブリックなスペースのみで、変更はできません。",
+    "disabled": "このデプロイではサービスクライアントが有効になっていません。",
+    "adminsOnly": "サービスクライアントを管理できるのは CodeKB 管理者のみです。",
+    "loading": "サービスクライアントを読み込んでいます...",
+    "emptyTitle": "サービスクライアントはありません",
+    "emptyBody": "作成すると、別のシステムが MCP 経由で CodeKB を読み取れるようになります。",
+    "create": "サービスクライアントを作成",
+    "editHyperspaces": "ハイパースペースを編集",
+    "revoke": "取り消す",
+    "save": "保存",
+    "done": "完了",
+    "colName": "名前",
+    "colClientId": "クライアント ID",
+    "colHyperspaces": "ハイパースペース",
+    "colCreated": "作成",
+    "hyperspaceMissing": "{{id}} (削除済み)",
+    "spaceCount_one": "{{count}} スペース",
+    "spaceCount_other": "{{count}} スペース",
+    "createHeader": "サービスクライアントを作成",
+    "editHeader": "{{name}} のハイパースペース",
+    "fieldName": "名前",
+    "fieldNameHelp": "CodeKB を呼び出すシステム (例: \"Release agents\")。",
+    "fieldHyperspaces": "ハイパースペース",
+    "fieldHyperspacesHelp": "クライアントは、これらのハイパースペース内のパブリックなスペースのみを読み取れます。",
+    "fieldHyperspacesPlaceholder": "ハイパースペースを選択",
+    "createdHeader": "サービスクライアント {{name}} を作成しました",
+    "secretOnce": "今すぐシークレットをコピーしてください。表示されるのは一度だけです。紛失した場合は、このクライアントを取り消して新しく作成してください。",
+    "clientSecret": "クライアントシークレット",
+    "basicCredentials": "Basic 認証情報",
+    "basicCredentialsHelp": "base64(client_id:client_secret)。下の MCP サーバーの CODEKB_CLIENT_CREDENTIALS シークレットとして保存してください。",
+    "mcpJson": "MCP サーバー設定",
+    "mcpJsonHelp": "固定ヘッダーを送信するクライアント (エージェントプラットフォームの MCP 設定など) 向けです。CodeKB が認証情報を短期間のトークンに交換し、更新します。",
+    "oauthDetails": "OAuth クライアント認証情報",
+    "oauthDetailsHelp": "自分でトークンを取得するクライアント (AgentCore Gateway のターゲットなど) 向けです。",
+    "flashUpdated": "{{name}} のハイパースペースを更新しました。",
+    "flashDeleted": "{{name}} を取り消しました。",
+    "saveFailed": "サービスクライアントを保存できませんでした。",
+    "deleteFailed": "サービスクライアントを取り消せませんでした。",
+    "revokeHeader": "サービスクライアントを取り消す",
+    "revokeBody": "{{name}} を取り消しますか? 1 分以内にアクセスできなくなり、その認証情報は二度と使用できません。"
   }
 }

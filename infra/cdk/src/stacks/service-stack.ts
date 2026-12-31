@@ -84,6 +84,14 @@ export interface ServiceStackProps extends cdk.StackProps {
   spaBuildArgs?: Record<string, string>;
   /** Cognito domain URL for OAuth metadata. */
   cognitoDomainUrl?: string;
+  /**
+   * OAuth scope for service clients (`<prefix>/mcp.read`). With the admin group
+   * and a user pool, turns on service clients: the task may create and delete
+   * client-credentials app clients in that pool.
+   */
+  serviceClientScope?: string;
+  /** Cognito group whose members manage service clients. */
+  adminGroupName?: string;
   /** Cognito MCP client ID for MCP OAuth flow. */
   cognitoMcpClientId?: string;
   /** Comma-separated Cognito app client IDs for audience validation. */
@@ -397,6 +405,12 @@ export class ServiceStack extends cdk.Stack {
         ...(props.cognitoDomainUrl && {
           CODEKB_COGNITO_DOMAIN_URL: props.cognitoDomainUrl,
         }),
+        ...(props.serviceClientScope && {
+          CODEKB_SERVICE_CLIENT_SCOPE: props.serviceClientScope,
+        }),
+        ...(props.adminGroupName && {
+          CODEKB_ADMIN_GROUP: props.adminGroupName,
+        }),
         // Federated IdP hint — omitted when unset so deployments without a
         // federated IdP get the Cognito IdP picker. The value is supplied by the deployment, not
         // hardcoded here.
@@ -562,6 +576,25 @@ export class ServiceStack extends cdk.Stack {
               "bedrock:GuardrailIdentifier": denyGuardrailIdentifier,
             },
           },
+        }),
+      );
+    }
+
+    // Service clients: create and delete client-credentials app clients in this
+    // deployment's user pool only. The backend only deletes clients it has in
+    // its own registry, so the user-facing app clients are never touched.
+    if (props.serviceClientScope && props.cognitoUserPoolId) {
+      const poolRegion = props.cognitoRegion ?? this.region;
+      taskDef.taskRole.addToPrincipalPolicy(
+        new iam.PolicyStatement({
+          sid: "ManageServiceClients",
+          actions: [
+            "cognito-idp:CreateUserPoolClient",
+            "cognito-idp:DeleteUserPoolClient",
+          ],
+          resources: [
+            `arn:${this.partition}:cognito-idp:${poolRegion}:${this.account}:userpool/${props.cognitoUserPoolId}`,
+          ],
         }),
       );
     }

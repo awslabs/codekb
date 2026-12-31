@@ -14,7 +14,8 @@
     "language": "언어",
     "appTitle": "CodeKB",
     "logoAlt": "CodeKB",
-    "user": "사용자"
+    "user": "사용자",
+    "serviceClients": "서비스 클라이언트"
   },
   "common": {
     "breadcrumbRoot": "CodeKB",
@@ -321,6 +322,8 @@
       "signInBody": "CodeKB는 Amazon Cognito를 통해 OAuth 2.0 / OIDC로 사용자를 인증합니다. Cognito는 자체 ID 공급자와 페더레이션할 수 있어서 배포마다 회사 로그인을 연결할 수 있습니다. 직접 호스팅할 때 로그인은 선택 사항이며 기본적으로 꺼져 있습니다. 기본 구성은 인증을 끈 채 localhost에만 바인딩되어 실행되므로, CodeKB를 내 컴퓨터 밖으로 노출하기 전에 Cognito를 켜거나(참조 CDK가 연결해 줍니다) 자체 ID 공급자를 앞에 두세요.",
       "assistantTitle": "AI 어시스턴트 연결(MCP)",
       "assistantBody": "MCP 엔드포인트는 OAuth로 보호됩니다. IDE 어시스턴트는 처음 연결할 때 기본 제공 프록시를 통해 표준 OAuth 로그인을 진행하므로 토큰을 직접 관리할 필요가 없습니다.",
+      "serviceClientsTitle": "다른 시스템 연결(서비스 클라이언트)",
+      "serviceClientsBody": "로그인할 사람이 없는 시스템(예: 다른 플랫폼의 에이전트)은 서비스 클라이언트로 MCP 엔드포인트에 연결합니다. 관리자가 서비스 클라이언트 페이지에서 클라이언트를 만들고 읽을 수 있는 하이퍼스페이스를 선택하며, 시크릿은 한 번만 표시됩니다. 클라이언트는 REST API와 웹 UI를 사용할 수 없고, 아무것도 변경할 수 없으며, 해당 하이퍼스페이스의 공개 스페이스만 볼 수 있습니다.",
       "privateTitle": "프라이빗 리포지토리 액세스",
       "privateBody": "프라이빗 리포지토리 수집은 로그인과 별개이며 OAuth 앱 흐름을 쓰지 않습니다. Git 프로바이더(기본은 GitHub, 배포에서 켜면 GitLab과 Bitbucket)의 개인 액세스 토큰을 저장합니다. 토큰은 암호화되어 저장되고, 다시 표시되지 않으며, 본인 계정에만 적용됩니다."
     },
@@ -1043,5 +1046,48 @@
       "invalidate_caches": "캐시 무효화",
       "mark_overviews_stale": "개요를 최신 아님으로 표시"
     }
+  },
+  "serviceClients": {
+    "title": "서비스 클라이언트",
+    "description": "MCP를 통해 CodeKB를 읽는 머신 ID입니다. 각 클라이언트는 선택한 하이퍼스페이스로 제한됩니다. 해당 하이퍼스페이스의 공개 스페이스만 볼 수 있으며 아무것도 변경할 수 없습니다.",
+    "disabled": "이 배포에서는 서비스 클라이언트가 활성화되어 있지 않습니다.",
+    "adminsOnly": "CodeKB 관리자만 서비스 클라이언트를 관리할 수 있습니다.",
+    "loading": "서비스 클라이언트를 불러오는 중...",
+    "emptyTitle": "서비스 클라이언트 없음",
+    "emptyBody": "하나를 만들면 다른 시스템이 MCP를 통해 CodeKB를 읽을 수 있습니다.",
+    "create": "서비스 클라이언트 만들기",
+    "editHyperspaces": "하이퍼스페이스 편집",
+    "revoke": "취소",
+    "save": "저장",
+    "done": "완료",
+    "colName": "이름",
+    "colClientId": "클라이언트 ID",
+    "colHyperspaces": "하이퍼스페이스",
+    "colCreated": "생성",
+    "hyperspaceMissing": "{{id}} (삭제됨)",
+    "spaceCount_one": "스페이스 {{count}}개",
+    "spaceCount_other": "스페이스 {{count}}개",
+    "createHeader": "서비스 클라이언트 만들기",
+    "editHeader": "{{name}}의 하이퍼스페이스",
+    "fieldName": "이름",
+    "fieldNameHelp": "CodeKB를 호출할 시스템입니다(예: \"Release agents\").",
+    "fieldHyperspaces": "하이퍼스페이스",
+    "fieldHyperspacesHelp": "클라이언트는 이 하이퍼스페이스의 공개 스페이스만 읽을 수 있습니다.",
+    "fieldHyperspacesPlaceholder": "하이퍼스페이스 선택",
+    "createdHeader": "서비스 클라이언트 {{name}}을(를) 만들었습니다",
+    "secretOnce": "지금 시크릿을 복사하세요. 한 번만 표시됩니다. 잃어버리면 이 클라이언트를 취소하고 새로 만드세요.",
+    "clientSecret": "클라이언트 시크릿",
+    "basicCredentials": "Basic 자격 증명",
+    "basicCredentialsHelp": "base64(client_id:client_secret). 아래 MCP 서버의 CODEKB_CLIENT_CREDENTIALS 시크릿으로 저장하세요.",
+    "mcpJson": "MCP 서버 구성",
+    "mcpJsonHelp": "고정 헤더를 보내는 클라이언트(예: 에이전트 플랫폼의 MCP 설정)용입니다. CodeKB가 자격 증명을 단기 토큰으로 교환하고 갱신합니다.",
+    "oauthDetails": "OAuth 클라이언트 자격 증명",
+    "oauthDetailsHelp": "직접 토큰을 받는 클라이언트(예: AgentCore Gateway 대상)용입니다.",
+    "flashUpdated": "{{name}}의 하이퍼스페이스를 업데이트했습니다.",
+    "flashDeleted": "{{name}}을(를) 취소했습니다.",
+    "saveFailed": "서비스 클라이언트를 저장할 수 없습니다.",
+    "deleteFailed": "서비스 클라이언트를 취소할 수 없습니다.",
+    "revokeHeader": "서비스 클라이언트 취소",
+    "revokeBody": "{{name}}을(를) 취소할까요? 1분 이내에 액세스가 끊기고 자격 증명은 다시 사용할 수 없습니다."
   }
 }

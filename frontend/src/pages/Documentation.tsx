@@ -335,6 +335,12 @@ export default function Documentation() {
             </Box>
           </div>
           <div>
+            <Box variant="h4">{t("documentation.access.serviceClientsTitle")}</Box>
+            <Box variant="p" color="text-body-secondary">
+              {t("documentation.access.serviceClientsBody")}
+            </Box>
+          </div>
+          <div>
             <Box variant="h4">{t("documentation.access.privateTitle")}</Box>
             <Box variant="p" color="text-body-secondary">
               {t("documentation.access.privateBody")}

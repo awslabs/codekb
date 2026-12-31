@@ -101,6 +101,28 @@ def gate_hyperspace_read(ctx: Context, space_ids: list) -> None:
     hyperspace_authz.check_read(actx, members)
 
 
+def service_hyperspace_grant(ctx: Context) -> Optional[frozenset]:
+    """Hyperspace ids a service client may see, or None for a person.
+
+    People see every hyperspace's metadata (parity with REST); a service client
+    sees only the hyperspaces it is associated with. Applies even with authz off,
+    though service clients are refused at sign-in in that case.
+    """
+    if ctx is None:
+        return None
+    actx = _auth_context(ctx)
+    if not actx.is_service:
+        return None
+    return actx.granted_hyperspace_ids()
+
+
+def gate_service_hyperspace(ctx: Context, hyperspace_id: str) -> None:
+    """Deny a service client a hyperspace it is not associated with."""
+    grant = service_hyperspace_grant(ctx)
+    if grant is not None and hyperspace_id not in grant:
+        raise HyperspaceAccessDenied("You don't have access to this hyperspace.")
+
+
 def resolve_search_scope(ctx: Context, requested: Optional[list]) -> Optional[list]:
     """Scope a cross-space search to the caller's readable spaces.
 

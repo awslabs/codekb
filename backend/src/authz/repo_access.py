@@ -173,6 +173,13 @@ def can_read(ctx: "AuthContext", record: dict[str, Any]) -> None:
     if not require_authorization():
         return
     space = record.get("space_id")
+    if getattr(ctx, "is_service", False):
+        # A service client reads only the members of its hyperspaces, and then
+        # only through the rules below (public spaces; it has no git token and
+        # owns nothing, so private and zip spaces stay denied).
+        if not space or space not in ctx.granted_space_ids():
+            _log_decision("read", "deny", space, "service-not-granted")
+            raise ReadDenied()
     if record.get("authz_unresolved"):
         # Legacy space with no status.json: provenance unknown, so fail closed
         # rather than let the no-git_url heuristic read it as a zip.
@@ -203,6 +210,9 @@ def can_write(ctx: "AuthContext", record: dict[str, Any]) -> None:
         return
     can_read(ctx, record)  # a failed READ returns the READ error
     space = record.get("space_id")
+    if getattr(ctx, "is_service", False):
+        _log_decision("write", "deny", space, "service-read-only")
+        raise WriteDenied()
     if is_zip_space(record):
         if is_space_owner(ctx, record):
             return _log_decision("write", "allow", space, "owner")

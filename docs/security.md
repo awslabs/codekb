@@ -5,6 +5,7 @@ leaves to you, and how to remove its data.
 
 - [Sign-in](#sign-in)
 - [Space authorization](#space-authorization)
+- [Service clients](#service-clients)
 - [Git credential storage](#git-credential-storage)
 - [Secrets in analyzed code](#secrets-in-analyzed-code)
 - [Network access](#network-access)
@@ -54,6 +55,44 @@ and zip spaces are reachable.
 Set `CODEKB_REQUIRE_AUTHORIZATION=false` to let every signed-in user open every
 space. With sign-in off, authorization uses an unverified, caller-controlled
 identity and does not provide a security boundary.
+
+## Service clients
+
+Service clients give another system read access over MCP without a person
+signing in. Each one is a Cognito app client that uses the OAuth 2.0
+client-credentials grant, plus a registry entry in the knowledge-base bucket
+(`service-clients/<client id>.json`) with its name and hyperspaces. The secret is
+stored only in Cognito; CodeKB shows it once, when the client is created.
+
+- **Who manages them.** Members of the Cognito group in `CODEKB_ADMIN_GROUP`
+  (`<prefix>-admins` in the CDK deployment), read from the verified token's
+  `cognito:groups` claim. Add a user with
+  `aws cognito-idp admin-add-user-to-group`. With no group configured, nobody can
+  manage service clients.
+- **What a token must be.** A verified access token for a registered client,
+  carrying the scope in `CODEKB_SERVICE_CLIENT_SCOPE` (`<prefix>/mcp.read`) and
+  no user. A token from an unregistered client is refused even though Cognito
+  signed it.
+- **What a client can do.** Call the MCP endpoint only: the REST API and Web UI
+  refuse it. Every write is denied. It reads a space only when the space is a
+  member of one of its hyperspaces, and then only under the usual rules: it has
+  no Git token and owns nothing, so private and zip spaces stay denied. A
+  hyperspace search that includes such a space is refused as a whole.
+- **Space authorization must be on.** With `CODEKB_REQUIRE_AUTHORIZATION=false`,
+  service-client tokens are refused, since the hyperspace scope would not apply.
+- **Basic credentials.** CodeKB exchanges `Authorization: Basic` values only on
+  the MCP endpoint, and only for registered clients. Tokens are cached in memory
+  under a hash of the credentials until two minutes before they expire; a refused
+  exchange is remembered for 30 seconds.
+- **Revoking.** Revoking a client deletes its registry entry, then its Cognito app
+  client. Its tokens stop working within 30 seconds on every task (the registry
+  cache lifetime), even though they stay signature-valid until they expire.
+- **Rotating.** Create a new client, switch the caller to it, then revoke the old
+  one.
+- **The task role** can create and delete app clients in the deployment's user
+  pool. CodeKB deletes only clients in its registry, so the Web UI and MCP app
+  clients are not affected, but anyone who controls the task role can manage the
+  pool's app clients.
 
 ## Git credential storage
 

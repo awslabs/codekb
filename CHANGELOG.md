@@ -12,6 +12,28 @@ infrastructure together.
 <!-- Add entries here as changes merge to main. Group them under the headings
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
+### Added
+- Service clients: machine identities that read CodeKB over MCP without a
+  browser sign-in, for example another platform's agents. An administrator (a
+  member of the `CODEKB_ADMIN_GROUP` Cognito group, `<prefix>-admins` in the CDK
+  deployment) creates one on the new **Service clients** page and chooses the
+  hyperspaces it may read; the client secret is shown once. A client sends
+  either `Authorization: Basic base64(client_id:client_secret)`, which CodeKB
+  exchanges for a short-lived Cognito token and renews, or a client-credentials
+  `Bearer` token it fetched itself, as an AgentCore Gateway target does. A
+  client may call only the MCP endpoint, can't change anything, and reads only
+  the public spaces in its hyperspaces; the `list_hyperspaces` and
+  `get_hyperspace_details` tools show it only those hyperspaces. Revoking a
+  client cuts off access within 30 seconds. Service clients need
+  `CODEKB_REQUIRE_AUTHORIZATION=true`. The CDK adds the `<prefix>/mcp.read`
+  scope, the admin group, and a task-role grant to create and delete app
+  clients in the deployment's user pool. See
+  [MCP → Service clients](docs/mcp.md#service-clients) and
+  [Security → Service clients](docs/security.md#service-clients).
+- A `service-clients` phase in `tests/e2e/codekb_regression.py`. It needs
+  `--token` for an administrator, and always revokes the client it creates,
+  also with `--keep`.
+
 ### Fixed
 - Upgraded `fastapi` to 0.168.3 to address
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),

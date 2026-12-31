@@ -5,6 +5,7 @@ Local dev (UI + API):  cd web && npm run dev  (proxies /api → localhost:8000)
 AWS:                   ECS Fargate running the same uvicorn command
 """
 
+import asyncio
 import logging
 import os
 import re
@@ -35,6 +36,7 @@ from .routes import (
     hyperspaces,
     config as config_routes,
     git_credentials,
+    service_clients,
 )
 from ..mcp.server import get_mcp_app, get_mcp_session_manager
 from ..service.codekb_service import CodeKBService
@@ -367,8 +369,13 @@ if is_auth_enforced():
         ):
             return await call_next(request)
 
-        # Check for valid authentication (verified JWT only)
-        user = get_current_user(request)
+        # Check for valid authentication (verified JWT only). A Basic value may
+        # need a network round trip to Cognito on a cache miss, so it runs off
+        # the event loop.
+        if request.headers.get("authorization", "")[:6].lower() == "basic ":
+            user = await asyncio.to_thread(get_current_user, request)
+        else:
+            user = get_current_user(request)
         if user is not None:
             return await call_next(request)
 
@@ -469,6 +476,9 @@ app.include_router(hyperspaces.router, prefix="/api/hyperspaces", tags=["hypersp
 app.include_router(config_routes.router, prefix="/api/config", tags=["config"])
 app.include_router(
     git_credentials.router, prefix="/api/user-profile/gitcreds", tags=["gitcreds"]
+)
+app.include_router(
+    service_clients.router, prefix="/api/service-clients", tags=["service-clients"]
 )
 
 # Mount MCP server (streamable HTTP transport) at /mcp — protected by auth middleware above
@@ -784,6 +794,7 @@ if _web_dist.is_dir():
             "search",
             "settings",
             "git-creds",
+            "service-clients",
             "agent",
             "hyperspaces",
             "docs",
