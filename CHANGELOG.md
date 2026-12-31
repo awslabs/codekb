@@ -16,6 +16,14 @@ infrastructure together.
 - Upgraded `fastapi` to 0.168.3 to address
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
+- A new space whose analysis stopped before its first progress update stayed
+  `ANALYZING` forever and could not be deleted (HTTP 409). The stale-run check
+  now ages such a space from `started_at`, so it is marked `FAILED` after
+  `summarization.fail_after_stale_s` like any other stalled run, and a failure
+  to create the analysis working directory (for example, a full disk) now marks
+  the space `FAILED` right away. The stale-run write is now conditional, so it
+  cannot overwrite a worker that has just reported progress, and a worker that
+  starts after its run was failed or its space deleted now stops.
 
 ## [1.2.1] - 2026-12-13
 
