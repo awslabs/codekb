@@ -210,6 +210,10 @@ gitcreds:
   # Enabled providers (env CODEKB_GIT_CREDENTIALS_PROVIDERS): any combination of
   # github, gitlab, bitbucket, or "NONE" for public repositories only.
   providers: "github"
+  # AWS CodeCommit repository ARNs the server may clone with its own IAM role
+  # (env CODEKB_CODECOMMIT_REPO_ARNS, comma-separated, "*" allowed in the name).
+  # Empty enables none.
+  codecommit_repo_arns: ""
   # Seconds allowed for one provider identity call.
   http_timeout: 10.0
   # Optional self-hosted host per provider, as a full http(s) URL with an

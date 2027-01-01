@@ -204,6 +204,13 @@ const stageConfig = getEnvConfig(stage);
 // Git host allowlist
 const allowedGitHosts = stageConfig.allowedGitHosts;
 
+// CodeCommit repositories the task role may pull (comma-separated ARNs). Unset
+// grants none.
+const codecommitRepoArns = (process.env.CODEKB_CODECOMMIT_REPO_ARNS ?? "")
+  .split(",")
+  .map((arn) => arn.trim())
+  .filter(Boolean);
+
 // Storage: S3 buckets for KB JSON + vectors
 const storage = new StorageStack(app, `${resourcePrefix}-storage`, {
   env,
@@ -373,6 +380,7 @@ const service = new ServiceStack(app, `${resourcePrefix}-service`, {
   // CloudFront root, so the metadata URLs have no stage path.
   ...(callbackDomain && { publicDomain: callbackDomain }),
   allowedGitHosts,
+  codecommitRepoArns,
   ...(logLevel !== undefined && { logLevel }),
   ...(logPayloadMax !== undefined &&
     !Number.isNaN(logPayloadMax) && { logPayloadMax }),

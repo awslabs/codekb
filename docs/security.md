@@ -44,6 +44,14 @@ limited the same way:
 | Public repository | Every signed-in user |
 | Private repository | Users whose saved Git token can read the repository. Refresh, delete and overview regeneration need maintainer or admin permission |
 | Zip upload | Only the user who uploaded it |
+| AWS CodeCommit repository | Only the user who created the space |
+
+CodeKB clones CodeCommit repositories with its own IAM role, not with the
+user's credentials, and only those listed in `CODEKB_CODECOMMIT_REPO_ARNS`.
+Every signed-in user can list the branches of a listed repository and create a
+space from it, whatever their own IAM permissions are. List only repositories
+you want every user to be able to read. The ARNs must be in the server role's
+own account, because a clone URL carries no account.
 
 Permissions are checked with the Git provider and cached for 4 hours
 (`CODEKB_AUTHZ_REPO_CACHE_TTL_HOURS`), so a revoked grant can keep working that

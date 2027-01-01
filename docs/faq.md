@@ -57,6 +57,12 @@ When you create a space, CodeKB asks the provider whether the repository is
 public or private. If it can't tell, creation fails: 400 for an unsupported host
 or a rejected token, 503 if the provider is unreachable or rate-limiting (retry).
 
+AWS CodeCommit needs no token. CodeKB signs the clone with its own AWS
+credentials, for the repositories listed in `CODEKB_CODECOMMIT_REPO_ARNS` only.
+Its role needs `codecommit:GitPull` on them, and `CODEKB_ALLOWED_GIT_HOSTS` must
+include `git-codecommit.<region>.amazonaws.com`. The AWS deployment sets both
+from the same variable.
+
 ### My repository changed. Do I have to analyze it again?
 
 No. For a Git space, click **Refresh space**. CodeKB clones the latest commit,

@@ -39,6 +39,7 @@ from ..core.file_utils import LEGACY_DEFAULT_EXCLUDE_PATTERNS, discard_directory
 from ..core.language_directive import LanguageDirective, resolve_language_directive
 from ..core.logging_utils import ConfigurationError, get_logger
 from ..core.token_usage import operation_usage
+from ..gitcreds import codecommit
 from ..gitcreds.providers import ProviderError, VisibilityError, get_provider, get_visibility
 from ..gitcreds.resolver import resolve_repo_credential
 from ..authz.classify import effective_visibility
@@ -523,6 +524,14 @@ def lookup_repo_visibility(git_url: str, actor_sub: str | None) -> str:
     be determined the create fails rather than storing a guess — a rejected token
     is a 400, a provider non-answer (unreachable, 5xx, rate limit) is a 503.
     """
+    if codecommit.is_codecommit_url(git_url):
+        # No anonymous access and no provider to ask.
+        if not codecommit.is_listed(git_url):
+            raise ServiceError(
+                "This CodeCommit repository is not enabled on this instance.", status_code=400
+            )
+        return "private"
+
     token: str | None = None
     try:
         _, token = resolve_repo_credential(actor_sub, git_url)
@@ -566,7 +575,22 @@ def _git_env(auth_host: str | None = None, auth_header: str | None = None) -> di
 
 
 def build_git_env(git_url: str, actor_sub: str | None) -> dict[str, str]:
-    """Convenience: resolve the caller's token for ``git_url`` and build the env."""
+    """Convenience: resolve the caller's token for ``git_url`` and build the env.
+
+    A listed CodeCommit repository is instead signed with the server's AWS
+    identity, as an ``http.extraHeader`` bound to that URL. Like a provider
+    token it stays in the environment: not in argv or ``.git/config``, and no
+    credential helper sees it.
+    """
+    signed = codecommit.authorization_header(git_url)
+    if signed:
+        env = dict(_GIT_SUBPROCESS_ENV)
+        env["GIT_CONFIG_COUNT"] = "3"
+        env["GIT_CONFIG_KEY_1"] = f"http.{git_url}.extraheader"
+        env["GIT_CONFIG_VALUE_1"] = signed
+        env["GIT_CONFIG_KEY_2"] = "credential.helper"
+        env["GIT_CONFIG_VALUE_2"] = ""
+        return env
     host, header = resolve_git_auth(git_url, actor_sub)
     return _git_env(host, header)
 
