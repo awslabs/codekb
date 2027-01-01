@@ -10,6 +10,7 @@ that rule, so the call graph sees it as before.
 """
 
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -159,3 +160,46 @@ def test_a_global_assigned_from_a_callable_name_is_still_reached(tmp_path):
         ids["dispatch"],
         ids["on_event"],
     ]
+
+
+@pytest.mark.parametrize(
+    "other_binding",
+    [
+        "            def handler(event):\n                return event\n",
+        "            handler = lambda event: event\n",
+    ],
+    ids=["nested def", "lambda"],
+)
+def test_a_name_also_bound_to_a_function_keeps_its_ids(tmp_path, other_binding):
+    """Retyping the local would move the other binding from ``handler#<hash>``
+    to ``handler``, and a refresh would see an unchanged function as new."""
+    (tmp_path / "mod.py").write_text(
+        "class App:\n"
+        "    def setup(self):\n"
+        "        handler = self.default_handler\n"
+        "        if handler is None:\n"
+        f"{other_binding}"
+        "        register(handler)\n"
+    )
+    # The analyzer, not the parser alone, tells same-named ids apart.
+    kb = CodeAnalyzer(ComponentCatalog()).analyze_directory(tmp_path, "py-test")
+
+    found = [(c.id, c.type) for c in kb.components if "App.setup.handler" in c.id]
+    assert len(found) == 2, found
+    assert all(re.search(r"App\.setup\.handler#[0-9a-f]{4}$", i) for i, _ in found), found
+    assert {kind for _, kind in found} == {ComponentType.METHOD}
+
+
+def test_many_retyped_locals_in_one_function_parse_quickly(tmp_path):
+    """The names a def calls are collected once, not once per assignment."""
+    lines = ["def configure(app, registry):"]
+    for i in range(1000):
+        lines += [f"    route_handler_{i} = registry.handler_{i}", f"    app.add(route_handler_{i})"]
+    source = "\n".join(lines) + "\n"
+
+    start = time.perf_counter()
+    types = _types(tmp_path, source)
+    elapsed = time.perf_counter() - start
+
+    assert types["configure.route_handler_999"] == ComponentType.VARIABLE
+    assert elapsed < 4, f"parsing took {elapsed:.1f}s"
