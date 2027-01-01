@@ -3,6 +3,7 @@
   private git   READ: can see the code    WRITE: maintain/admin
   public git    READ: any signed-in user  WRITE: creator / maintain-admin / admin
   zip           READ: uploader            WRITE: uploader
+  CodeCommit    READ: creator             WRITE: creator
   unattributable             nobody (fail closed)
 
 WRITE checks READ first, so a failed READ returns the READ error.
@@ -26,7 +27,7 @@ from ..gitcreds.providers import (
 from ..gitcreds.store import GitCredentialStore
 from . import ladder
 from .cache import MISS, build_key, get_cache
-from .classify import effective_visibility, is_zip_space
+from .classify import effective_visibility, is_owner_only_space, is_zip_space
 from .errors import AuthorizationUnavailable, CredentialExpired, ReadDenied, WriteDenied
 from .repo_key import parse_repo, repo_key
 from .startup import require_authorization
@@ -178,11 +179,12 @@ def can_read(ctx: "AuthContext", record: dict[str, Any]) -> None:
         # rather than let the no-git_url heuristic read it as a zip.
         _log_decision("read", "deny", space, "unresolved")
         raise ReadDenied()
-    if is_zip_space(record):
-        # An uploaded zip has no repo to check membership against, so it is owner-only:
+    if is_owner_only_space(record):
+        # No repo to check membership against (zip upload, CodeCommit), so it is owner-only:
+        kind = "zip" if is_zip_space(record) else "codecommit"
         if is_space_owner(ctx, record):
-            return _log_decision("read", "allow", space, "zip-owner")
-        _log_decision("read", "deny", space, "zip-not-owner")
+            return _log_decision("read", "allow", space, f"{kind}-owner")
+        _log_decision("read", "deny", space, f"{kind}-not-owner")
         raise ReadDenied()
     if effective_visibility(record) == "public":
         return _log_decision("read", "allow", space, "public")
@@ -203,10 +205,11 @@ def can_write(ctx: "AuthContext", record: dict[str, Any]) -> None:
         return
     can_read(ctx, record)  # a failed READ returns the READ error
     space = record.get("space_id")
-    if is_zip_space(record):
+    if is_owner_only_space(record):
         if is_space_owner(ctx, record):
             return _log_decision("write", "allow", space, "owner")
-        _log_decision("write", "deny", space, "zip-not-owner")
+        kind = "zip" if is_zip_space(record) else "codecommit"
+        _log_decision("write", "deny", space, f"{kind}-not-owner")
         raise WriteDenied()
     provider_id, host, key = _space_coords(record)
     if effective_visibility(record) == "public" and is_space_owner(ctx, record):

@@ -101,6 +101,11 @@ export interface ServiceStackProps extends cdk.StackProps {
   /** Comma/space-separated Git host allowlist (SSRF hardening). */
   allowedGitHosts?: string;
   /**
+   * ARNs of AWS CodeCommit repositories the app may clone with the task role.
+   * Their Git hosts are added to the host allowlist. Default: none.
+   */
+  codecommitRepoArns?: string[];
+  /**
    * Root log level for the container (DEBUG|INFO|WARNING|ERROR). DEBUG also dumps
    * full REST and AWS SDK payloads and raises the botocore/boto3/httpx/strands
    * loggers. Signatures and tokens are redacted before a record leaves the
@@ -339,6 +344,39 @@ export class ServiceStack extends cdk.Stack {
     // scripts/deploy.sh reads it); the IAM below fails closed on that, not open.
     const hasGuardrailArn = guardrailEnabled && guardrailArn.length > 0;
 
+    // CodeCommit is opt-in: listing repositories grants pull on those alone,
+    // allows their Git hosts and tells the app which ones it may sign for.
+    const codecommitRepoArns = props.codecommitRepoArns ?? [];
+    const codecommitHosts = codecommitRepoArns.flatMap((arn) => {
+      const match =
+        /^arn:aws(-cn|-us-gov)?:codecommit:([a-z0-9-]+):(\d{12}):[A-Za-z0-9._*-]+$/.exec(
+          arn,
+        );
+      if (!match) {
+        throw new Error(`Not a CodeCommit repository ARN: ${arn}`);
+      }
+      // A clone URL carries no account, so the app can only reach its own.
+      if (!cdk.Token.isUnresolved(this.account) && match[3] !== this.account) {
+        throw new Error(`CodeCommit repository is in another account: ${arn}`);
+      }
+      const suffix = match[1] === "-cn" ? "amazonaws.com.cn" : "amazonaws.com";
+      return [
+        `git-codecommit.${match[2]}.${suffix}`,
+        `git-codecommit-fips.${match[2]}.${suffix}`,
+      ];
+    });
+    if (codecommitRepoArns.length > 0) {
+      taskDef.taskRole.addToPrincipalPolicy(
+        new iam.PolicyStatement({
+          actions: ["codecommit:GitPull"],
+          resources: codecommitRepoArns,
+        }),
+      );
+    }
+    const allowedGitHosts = [props.allowedGitHosts, ...new Set(codecommitHosts)]
+      .filter(Boolean)
+      .join(",");
+
     // Container — runs FastAPI via uvicorn, serving both the API and the SPA
     taskDef.addContainer("api", {
       containerName: "codekb-api",
@@ -414,8 +452,11 @@ export class ServiceStack extends cdk.Stack {
         }),
         // Git host allowlist (SSRF hardening). Omitted when unset so the
         // deployment falls back to internal-address blocking only.
-        ...(props.allowedGitHosts && {
-          CODEKB_ALLOWED_GIT_HOSTS: props.allowedGitHosts,
+        ...(allowedGitHosts && {
+          CODEKB_ALLOWED_GIT_HOSTS: allowedGitHosts,
+        }),
+        ...(codecommitRepoArns.length > 0 && {
+          CODEKB_CODECOMMIT_REPO_ARNS: codecommitRepoArns.join(","),
         }),
         // ARN of the KMS key used to encrypt stored git credentials.
         CODEKB_GIT_CREDENTIALS_KMS_KEY_ARN: gitCredsKey.keyArn,

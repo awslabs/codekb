@@ -9,10 +9,19 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..gitcreds.codecommit import is_codecommit_url
+
 
 def is_zip_space(record: dict[str, Any]) -> bool:
     """True only for a space positively marked as an uploaded zip."""
     return record.get("source_type") == "upload"
+
+
+def is_owner_only_space(record: dict[str, Any]) -> bool:
+    """True when no repository permission can be checked, so only the creator may
+    use the space: an uploaded zip, or a CodeCommit repository the server clones
+    with its own role."""
+    return is_zip_space(record) or is_codecommit_url(record.get("git_url") or "")
 
 
 def effective_visibility(record: dict[str, Any]) -> str:

@@ -8,6 +8,7 @@ from ..authz import repo_access
 from ..authz.errors import ReadDenied, RepoReadDenied
 from ..authz.repo_key import repo_key
 from ..authz.startup import require_authorization
+from ..gitcreds.codecommit import is_codecommit_url
 from ..gitcreds.providers import get_provider
 from ..service.codekb_service import (
     CodeKBService,
@@ -49,6 +50,11 @@ def gate_repo_read(request: Request, git_url: str) -> str | None:
     git_url = validate_git_url(git_url)
     ctx = current_auth_context(request)
     visibility = lookup_repo_visibility(git_url, ctx.sub)
+    if is_codecommit_url(git_url):
+        # There is no repository permission to check. The operator opened these
+        # repositories to the server's role, and repo_access lets only the
+        # creator read the space.
+        return visibility
     record = {
         "git_url": git_url,
         "visibility": visibility,
