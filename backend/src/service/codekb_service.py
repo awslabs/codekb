@@ -2116,6 +2116,7 @@ class CodeKBService:
         # at deleted objects during regeneration.)
         current = self._read_status(space_id) or {}
         current["overview_status"] = "in_progress"
+        current.pop("overview_error", None)
         current["updated_at"] = datetime.now(timezone.utc).isoformat()
         self._write_status(space_id, current)
 
@@ -2193,10 +2194,17 @@ class CodeKBService:
                     "updated_at": datetime.now(timezone.utc).isoformat(),
                 }
             )
+            no_documents_error = self._no_overview_documents_error(result)
+            if no_documents_error:
+                cur["overview_status"] = "failed"
+                cur["overview_error"] = no_documents_error
             if token_usage:
                 cur["token_usage"] = token_usage
             self._write_status(space_id, cur)
 
+            if no_documents_error:
+                logger.error(f"[worker] Space Overview failed for {space_id}: {no_documents_error}")
+                return None
             logger.info(
                 f"[worker] Space Overview complete: "
                 f"{result['stats']['generated']} generated, "
@@ -2247,6 +2255,30 @@ class CodeKBService:
             return resp["Body"].read().decode("utf-8")
         except Exception:
             raise SpaceNotFoundError(f"Overview document not found: {doc_key} for space {space_id}")
+
+    @staticmethod
+    def _no_overview_documents_error(result: dict[str, Any]) -> str | None:
+        """The error to record when an overview run produced no document, else None.
+
+        The generators catch each failed model call and return the documents that
+        succeeded, so a refused or throttled model gives an empty list rather than
+        an exception. Such a run is a failure, not a completed overview.
+
+        The provider's message is left out, only its error code is kept: it can
+        name the caller's role and account. The generators log the full error.
+        """
+        if result.get("documents"):
+            return None
+        failed = result.get("failed") or []
+        if not failed:
+            return "No overview document was generated."
+        first = failed[0]
+        code = first.get("error_code")
+        reason = f" ({code})" if code else ""
+        return (
+            f"No overview document was generated. The first failed step was "
+            f"{first.get('key')}{reason}. See the server log for details."
+        )
 
     @staticmethod
     def _overview_run_is_fresh(record: dict[str, Any]) -> bool:
@@ -4213,6 +4245,7 @@ class CodeKBService:
                 self._write_hyperspace(cur)
 
             _write_progress(0)
+            failed_members: list[str] = []
             for idx, sid in enumerate(to_generate):
                 logger.info(
                     f"[worker] Hyperspace '{hyperspace_id}': ensuring member Space "
@@ -4220,7 +4253,8 @@ class CodeKBService:
                 )
                 # Synchronous; writes the member space's own docs + status.
                 # Never raises (records the member's own failure and returns None).
-                self._run_space_overview(sid)
+                if self._run_space_overview(sid) is None:
+                    failed_members.append(sid)
                 _write_progress(idx + 1)
 
             # Phase 2 — synthesize the hyperspace overview from the (now
@@ -4233,6 +4267,13 @@ class CodeKBService:
                 members=members,
                 on_progress=lambda done, total: _write_progress(gen_count + done),
             )
+            if failed_members and not generator.has_member_overview():
+                # The generator's advice to generate them first would repeat the
+                # step that just failed.
+                raise ValueError(
+                    "No member space has a Space Overview: generating one failed for "
+                    f"{', '.join(failed_members)}. See the server log for the reason."
+                )
             result = generator.generate_all()
 
             # Persist each generated .md file to S3.
@@ -4300,10 +4341,20 @@ class CodeKBService:
                     "updated_at": datetime.now(timezone.utc).isoformat(),
                 }
             )
+            no_documents_error = self._no_overview_documents_error(result)
+            if no_documents_error:
+                cur["overview_status"] = "failed"
+                cur["overview_error"] = no_documents_error
             if token_usage:
                 cur["token_usage"] = token_usage
             self._write_hyperspace(cur)
 
+            if no_documents_error:
+                logger.error(
+                    f"[worker] Hyperspace Overview failed for {hyperspace_id}: "
+                    f"{no_documents_error}"
+                )
+                return None
             logger.info(
                 f"[worker] Hyperspace Overview complete: "
                 f"{result['stats']['generated']} generated, "

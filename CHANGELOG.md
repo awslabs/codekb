@@ -16,6 +16,12 @@ infrastructure together.
 - Upgraded `fastapi` to 0.168.3 to address
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
+- A Space Overview or Hyperspace Overview run that produces no document (for
+  example, because Bedrock refuses every model call) now ends with
+  `overview_status` `failed` and an `overview_error` naming the first failed
+  step (with the error code, for a Bedrock error), instead of `completed` with
+  an empty document list. When no member space of a hyperspace has an overview
+  and generating them failed, the hyperspace error names those spaces.
 
 ## [1.2.1] - 2026-12-13
 

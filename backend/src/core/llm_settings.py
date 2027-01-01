@@ -344,6 +344,16 @@ def _find_client_error(exc: BaseException, client_error_type: type) -> Optional[
     return None
 
 
+def bedrock_error_code(exc: BaseException) -> Optional[str]:
+    """The error code of the botocore ``ClientError`` behind ``exc``, if any."""
+    from botocore.exceptions import ClientError
+
+    client_error = _find_client_error(exc, ClientError)
+    if client_error is None:
+        return None
+    return (client_error.response.get("Error") or {}).get("Code")
+
+
 def settings_error_from_bedrock(exc: BaseException, settings: LlmSettings) -> Optional[Exception]:
     """A ``ConfigurationError`` naming the setting to fix, if Bedrock rejected the settings.
 

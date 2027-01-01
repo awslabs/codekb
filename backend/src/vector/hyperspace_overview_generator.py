@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from string import Template
 from typing import Any, Dict, List, Optional
 
+from ..core.llm_settings import bedrock_error_code
 from ..core.logging_utils import get_logger
 from .overview_common import (
     MERMAID_RULE,
@@ -230,6 +231,10 @@ class HyperspaceOverviewGenerator(OverviewGeneratorBase):
     def _members_with_overview(self) -> int:
         return sum(1 for m in self.members if m.get("docs"))
 
+    def has_member_overview(self) -> bool:
+        """True when at least one member has documents to synthesize from."""
+        return self._members_with_overview() > 0
+
     def _build_corpus(self) -> str:
         """Assemble the per-space documents into one synthesis corpus.
 
@@ -347,7 +352,9 @@ class HyperspaceOverviewGenerator(OverviewGeneratorBase):
                     f"[hyperspace_overview] Failed to generate '{doc_key}': {e}",
                     exc_info=True,
                 )
-                failed.append({"key": doc_key, "error": str(e)})
+                failed.append(
+                    {"key": doc_key, "error": str(e), "error_code": bedrock_error_code(e)}
+                )
 
             if self.on_progress:
                 self.on_progress(i + 1, total)

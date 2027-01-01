@@ -30,6 +30,7 @@ from string import Template
 from strands import Agent, tool
 
 from ..core.language_directive import LanguageDirective, resolve_language_directive
+from ..core.llm_settings import bedrock_error_code
 from ..core.logging_utils import get_logger
 from .overview_common import (
     MERMAID_RULE,
@@ -619,7 +620,13 @@ class SpaceOverviewGenerator(OverviewGeneratorBase):
             # If exploration fails, nothing can be generated
             return {
                 "documents": [],
-                "failed": [{"key": "exploration", "error": str(e)}],
+                "failed": [
+                    {
+                        "key": "exploration",
+                        "error": str(e),
+                        "error_code": bedrock_error_code(e),
+                    }
+                ],
                 "stats": {
                     "total": len(OVERVIEW_DOCUMENTS),
                     "generated": 0,
@@ -653,7 +660,9 @@ class SpaceOverviewGenerator(OverviewGeneratorBase):
                     f"[space_overview] Failed to generate '{doc_key}': {e}",
                     exc_info=True,
                 )
-                failed.append({"key": doc_key, "error": str(e)})
+                failed.append(
+                    {"key": doc_key, "error": str(e), "error_code": bedrock_error_code(e)}
+                )
 
             if self.on_progress:
                 self.on_progress(2 + i, total)
