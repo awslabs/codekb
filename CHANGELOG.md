@@ -15,7 +15,9 @@ infrastructure together.
 ### Fixed
 - `.tsx` files are parsed with the TSX grammar. The TypeScript grammar has no
   JSX, so calls inside JSX (`<div>{formatName(n)}</div>`) had no call-graph
-  edge. `.ts` files keep the TypeScript grammar.
+  edge. `.ts` files keep the TypeScript grammar. Where JSX broke the old parse,
+  the affected `.tsx` components get new ids when their file is parsed again (a
+  refresh after the file changed, or a new space).
 - Upgraded `fastapi` to 0.168.3 to address
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
