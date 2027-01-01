@@ -231,6 +231,10 @@ class HyperspaceOverviewGenerator(OverviewGeneratorBase):
     def _members_with_overview(self) -> int:
         return sum(1 for m in self.members if m.get("docs"))
 
+    def has_member_overview(self) -> bool:
+        """True when at least one member has documents to synthesize from."""
+        return self._members_with_overview() > 0
+
     def _build_corpus(self) -> str:
         """Assemble the per-space documents into one synthesis corpus.
 

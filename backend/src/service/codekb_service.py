@@ -4245,6 +4245,7 @@ class CodeKBService:
                 self._write_hyperspace(cur)
 
             _write_progress(0)
+            failed_members: list[str] = []
             for idx, sid in enumerate(to_generate):
                 logger.info(
                     f"[worker] Hyperspace '{hyperspace_id}': ensuring member Space "
@@ -4252,7 +4253,8 @@ class CodeKBService:
                 )
                 # Synchronous; writes the member space's own docs + status.
                 # Never raises (records the member's own failure and returns None).
-                self._run_space_overview(sid)
+                if self._run_space_overview(sid) is None:
+                    failed_members.append(sid)
                 _write_progress(idx + 1)
 
             # Phase 2 — synthesize the hyperspace overview from the (now
@@ -4265,6 +4267,13 @@ class CodeKBService:
                 members=members,
                 on_progress=lambda done, total: _write_progress(gen_count + done),
             )
+            if failed_members and not generator.has_member_overview():
+                # The generator's advice to generate them first would repeat the
+                # step that just failed.
+                raise ValueError(
+                    "No member space has a Space Overview: generating one failed for "
+                    f"{', '.join(failed_members)}. See the server log for the reason."
+                )
             result = generator.generate_all()
 
             # Persist each generated .md file to S3.

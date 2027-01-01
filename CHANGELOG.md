@@ -20,7 +20,8 @@ infrastructure together.
   example, because Bedrock refuses every model call) now ends with
   `overview_status` `failed` and an `overview_error` naming the first failed
   step (with the error code, for a Bedrock error), instead of `completed` with
-  an empty document list.
+  an empty document list. When no member space of a hyperspace has an overview
+  and generating them failed, the hyperspace error names those spaces.
 
 ## [1.2.1] - 2026-12-13
 

@@ -194,3 +194,23 @@ def test_hyperspace_run_continues_when_one_member_produces_no_document(svc, monk
 
     assert svc._read_status("nd6b")["overview_status"] == "failed"
     assert svc._read_hyperspace("hsnd6")["overview_status"] == "completed"
+
+
+def test_hyperspace_error_names_the_members_whose_runs_failed(svc, monkeypatch):
+    _seed_space(svc, "nd7a")
+    _seed_space(svc, "nd7b")
+    _put_json(
+        svc,
+        svc._hyperspace_s3_key("hsnd7"),
+        {"hyperspace_id": "hsnd7", "name": "hsnd7", "space_ids": ["nd7a", "nd7b"]},
+    )
+    monkeypatch.setattr(SpaceOverviewGenerator, "_explore_codebase", _deny)
+
+    svc._run_hyperspace_overview("hsnd7")
+
+    status = svc._read_hyperspace("hsnd7")
+    assert status["overview_status"] == "failed"
+    # Telling the user to generate them would repeat the step that just failed.
+    assert "Generate Space Overviews" not in status["overview_error"]
+    assert "nd7a, nd7b" in status["overview_error"]
+    assert "arn:aws" not in status["overview_error"]
