@@ -16,9 +16,11 @@ infrastructure together.
 - Spaces from AWS CodeCommit repositories. CodeKB signs Git requests with its
   own IAM role, so no token is stored. In the CDK app, set
   `CODEKB_CODECOMMIT_REPO_ARNS` to grant `codecommit:GitPull` on those
-  repositories; the app signs for those only, in its own account. With space authorization on, only
-  the creator of such a space can open it, but every signed-in user can list
-  the branches of a listed repository and create their own space from it.
+  repositories; the app signs for those only, and refuses the others. With
+  space authorization on, only the creator of such a space can open it, but
+  every signed-in user can list the branches of a listed repository and create
+  their own space from it. Removing a repository from the list stops new spaces,
+  branch listing and refresh; existing spaces stay readable by their creator.
 
 ### Fixed
 - Upgraded `fastapi` to 0.168.3 to address

@@ -44,7 +44,7 @@ For sign-in settings, see [Deploying to AWS → Sign-in](deployment.md#sign-in).
 | `CODEKB_REQUIRE_AUTHENTICATION` | `true` | Only `false` for a [local setup](local.md). See [Security](security.md#sign-in) |
 | `CODEKB_REQUIRE_AUTHORIZATION` | `true` | `false` lets every signed-in user open every space. See [Security](security.md#space-authorization) |
 | `CODEKB_GIT_CREDENTIALS_PROVIDERS` | `github` | Add `gitlab` or `bitbucket`, or set `NONE` for public repositories only. Any other value stops startup |
-| `CODEKB_CODECOMMIT_REPO_ARNS` | unset | You analyze AWS CodeCommit repositories. Comma-separated repository ARNs, in the server role's own account, that the server may clone with that role. Add their Git hosts to `CODEKB_ALLOWED_GIT_HOSTS` too. See [Security](security.md#space-authorization) |
+| `CODEKB_CODECOMMIT_REPO_ARNS` | unset | You analyze AWS CodeCommit repositories. Comma-separated repository ARNs, in the server role's own account, that the server may clone with that role. Add their Git hosts to `CODEKB_ALLOWED_GIT_HOSTS` too. Removing one leaves the spaces already created from it. See [Security](security.md#space-authorization) |
 | `CODEKB_GITHUB_CUSTOM_HOST`, `CODEKB_GITLAB_CUSTOM_HOST`, `CODEKB_BITBUCKET_CUSTOM_HOST` | unset | You run your own Git server, e.g. `https://github.example.com`. Add its host to `CODEKB_ALLOWED_GIT_HOSTS` too |
 | `CODEKB_ALLOW_PRIVATE_GIT_ADDRESSES` | `false` | Your Git server's name resolves to a private address |
 | `CODEKB_ALLOW_CREDENTIALS_IN_GIT_URL` | `false` | You need private repositories without the KMS key. See [Security](security.md#git-credential-storage) |

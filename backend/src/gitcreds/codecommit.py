@@ -48,6 +48,19 @@ def is_codecommit_url(git_url: str) -> bool:
     return region_of(git_url) is not None
 
 
+def is_codecommit_host(git_url: str) -> bool:
+    """True when ``git_url`` points at a CodeCommit Git host, over any protocol.
+
+    ``region_of`` answers which URLs the app can sign. This answers which URLs no
+    credential of the host may serve, an SSH key included.
+    """
+    try:
+        host = urlsplit((git_url or "").strip()).hostname or ""
+    except ValueError:
+        return False
+    return _HOST_RE.fullmatch(host) is not None
+
+
 def _repository_of(git_url: str) -> str | None:
     """Name of the repository a CodeCommit URL asks for, or ``None``.
 
@@ -75,10 +88,17 @@ def is_listed(git_url: str) -> bool:
     if name is None:
         return False
     region = region_of(git_url)
+    # The China partition has its own domain.
+    china = (urlsplit(git_url.strip()).hostname or "").endswith(".com.cn")
     listed = str(get_config("gitcreds.codecommit_repo_arns", "") or "")
     for arn in listed.replace(",", " ").split():
         match = _ARN_RE.fullmatch(arn)
-        if match and match.group(1) == region and fnmatchcase(name, match.group(2)):
+        if (
+            match
+            and arn.startswith("arn:aws-cn:") == china
+            and match.group(1) == region
+            and fnmatchcase(name, match.group(2))
+        ):
             return True
     return False
 

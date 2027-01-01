@@ -524,12 +524,9 @@ def lookup_repo_visibility(git_url: str, actor_sub: str | None) -> str:
     be determined the create fails rather than storing a guess — a rejected token
     is a 400, a provider non-answer (unreachable, 5xx, rate limit) is a 503.
     """
-    if codecommit.is_codecommit_url(git_url):
+    if codecommit.is_codecommit_host(git_url):
         # No anonymous access and no provider to ask.
-        if not codecommit.is_listed(git_url):
-            raise ServiceError(
-                "This CodeCommit repository is not enabled on this instance.", status_code=400
-            )
+        _require_enabled_codecommit(git_url)
         return "private"
 
     token: str | None = None
@@ -582,17 +579,30 @@ def build_git_env(git_url: str, actor_sub: str | None) -> dict[str, str]:
     token it stays in the environment: not in argv or ``.git/config``, and no
     credential helper sees it.
     """
-    signed = codecommit.authorization_header(git_url)
-    if signed:
+    if codecommit.is_codecommit_host(git_url):
+        # Only the app's own signature may reach CodeCommit: a credential helper
+        # on the host would answer with the host's identity for any repository.
+        signed = codecommit.authorization_header(git_url)
+        config = [(f"http.{git_url}.extraheader", signed)] if signed else []
+        config.append(("credential.helper", ""))
         env = dict(_GIT_SUBPROCESS_ENV)
-        env["GIT_CONFIG_COUNT"] = "3"
-        env["GIT_CONFIG_KEY_1"] = f"http.{git_url}.extraheader"
-        env["GIT_CONFIG_VALUE_1"] = signed
-        env["GIT_CONFIG_KEY_2"] = "credential.helper"
-        env["GIT_CONFIG_VALUE_2"] = ""
+        for index, (key, value) in enumerate(config, start=1):
+            env[f"GIT_CONFIG_KEY_{index}"] = key
+            env[f"GIT_CONFIG_VALUE_{index}"] = value
+        env["GIT_CONFIG_COUNT"] = str(len(config) + 1)
         return env
     host, header = resolve_git_auth(git_url, actor_sub)
     return _git_env(host, header)
+
+
+def _require_enabled_codecommit(git_url: str) -> None:
+    """Refuse a CodeCommit URL that is not the HTTPS URL of a listed repository."""
+    if codecommit.is_codecommit_host(git_url) and not codecommit.is_listed(git_url):
+        raise ServiceError(
+            "This CodeCommit repository is not enabled on this instance. "
+            "Use the HTTPS URL of a listed repository.",
+            status_code=400,
+        )
 
 
 def _is_git_dir_member(name: str) -> bool:
@@ -1626,6 +1636,7 @@ class CodeKBService:
         private repos can be listed.
         """
         git_url = validate_git_url(git_url)
+        _require_enabled_codecommit(git_url)
 
         refs = self._fetch_remote_refs(git_url, env=build_git_env(git_url, actor_sub))
         if refs is None:
@@ -2683,6 +2694,7 @@ class CodeKBService:
                 f"Space refresh supports git-sourced Spaces only in this release.",
                 status_code=400,
             )
+        _require_enabled_codecommit(git_url)
 
         logger.info(
             f"Starting space refresh: space={space_id}, "

@@ -51,7 +51,15 @@ user's credentials, and only those listed in `CODEKB_CODECOMMIT_REPO_ARNS`.
 Every signed-in user can list the branches of a listed repository and create a
 space from it, whatever their own IAM permissions are. List only repositories
 you want every user to be able to read. The ARNs must be in the server role's
-own account, because a clone URL carries no account.
+own account, because a clone URL carries no account: the app matches a URL
+against their partition, region and name, and the CDK app refuses an ARN from
+another account. Only the HTTPS URL of a listed repository is accepted, and
+Git's credential helpers are off for CodeCommit URLs, so neither the host's own
+AWS identity nor its SSH key is used in the app's place.
+
+Removing a repository from the list stops new spaces, branch listing and
+refresh. It does not remove what was already indexed: a space created earlier
+stays readable by its creator until it is deleted.
 
 Permissions are checked with the Git provider and cached for 4 hours
 (`CODEKB_AUTHZ_REPO_CACHE_TTL_HOURS`), so a revoked grant can keep working that
