@@ -8,6 +8,7 @@ Used by:
 
 from __future__ import annotations
 
+import copy
 import ipaddress
 import json
 import ntpath
@@ -1403,8 +1404,14 @@ class CodeKBService:
             # Space must exist to delete it
             raise SpaceNotFoundError(space_id)
 
-        if current.get("status") in ("ANALYZING", "SUMMARIZING", "REFRESHING"):
-            raise SpaceBusyError(space_id)
+        busy = ("ANALYZING", "SUMMARIZING", "REFRESHING")
+        if current.get("status") in busy:
+            # A run that stopped without a trace is only noticed by the stale
+            # check, and the space list deletes without reading the status first.
+            self.get_analysis_status(space_id)
+            current = self._read_status(space_id) or current
+            if current.get("status") in busy:
+                raise SpaceBusyError(space_id)
 
         now = datetime.now(timezone.utc).isoformat()
         current.update({
@@ -1846,6 +1853,10 @@ class CodeKBService:
 
     # ── unified pipeline ────────────────────────────────────────────────
 
+    # Pauses between attempts to claim a run, about a minute in all: long enough
+    # for a passing S3 error to clear.
+    _CLAIM_RETRY_DELAYS = (1, 2, 4, 8, 16, 30)
+
     def _claim_first_run(self, space_id: str) -> bool:
         """Write a new worker's first heartbeat, unless its run is already over.
 
@@ -1857,7 +1868,7 @@ class CodeKBService:
         record = self._read_status(space_id)
         if record is not None and record.get("status") not in ("ANALYZING", "FAILED", "DELETING"):
             return True
-        for _ in range(3):
+        for delay in (*self._CLAIM_RETRY_DELAYS, None):
             try:
                 record, etag = self._read_status_with_etag(space_id, raise_errors=True)
                 if record is None or record.get("status") != "ANALYZING":
@@ -1870,6 +1881,8 @@ class CodeKBService:
                     if err.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
                         return False  # deleted between the read and the write
                 logger.warning(f"[worker] Could not claim the run for {space_id}: {err}")
+                if delay is not None:
+                    time.sleep(delay)
         return False  # nothing written; the stale check fails the run later
 
     def _run_pipeline(
@@ -3122,6 +3135,7 @@ class CodeKBService:
                             # Persist so the space stops being reported
                             # in-progress forever and can be retried.
                             now_iso = datetime.now(timezone.utc).isoformat()
+                            as_read = copy.deepcopy(status)
                             stalled = (
                                 f"step '{current_step}' made no progress for {age_s:.0f}s "
                                 f"(limit {fail_after}s). The worker was interrupted or stalled."
@@ -3143,14 +3157,21 @@ class CodeKBService:
                                 # wrote since our read is alive.
                                 self._write_status(space_id, status, if_match=etag)
                             except ClientError as e:
-                                if not self._is_precondition_failed(e):
+                                if self._is_precondition_failed(e):
+                                    return self.get_analysis_status(space_id)
+                                code = e.response.get("Error", {}).get("Code")
+                                if code != "ConditionalRequestConflict":
                                     raise
-                                return self.get_analysis_status(space_id)
-                            logger.error(
-                                f"Stale in-progress flipped to {status['status']} for {space_id}: "
-                                f"status={current_state}, step={current_step}, "
-                                f"age={age_s:.0f}s (limit {fail_after}s)"
-                            )
+                                # Another conditional write is in flight: report
+                                # the record as read; the next poll sees the outcome.
+                                status = as_read
+                            else:
+                                logger.error(
+                                    f"Stale in-progress flipped to {status['status']} "
+                                    f"for {space_id}: status={current_state}, "
+                                    f"step={current_step}, age={age_s:.0f}s "
+                                    f"(limit {fail_after}s)"
+                                )
                         elif warn_after > 0 and age_s > warn_after:
                             # Soft warning only — the background worker is likely
                             # still running and will complete. Keep the current

@@ -15,6 +15,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from src.service.codekb_service import CodeKBService
+from src.service.errors import SpaceBusyError
 from src.service.source_provider import SourceCodeProvider
 
 
@@ -178,6 +179,7 @@ def test_a_worker_that_cannot_read_its_status_writes_nothing(svc, tmp_path, monk
     before = svc._read_status("nh-blind")
     acquired = []
     with monkeypatch.context() as patched:
+        patched.setattr("src.service.codekb_service.time.sleep", lambda seconds: None)
         _fail_reads(svc, patched, times=100)
         svc._run_pipeline(
             "nh-blind", tmp_path / "nh-blind", False, False, lambda: acquired.append(1)
@@ -203,3 +205,52 @@ def test_a_run_failed_while_its_worker_was_starting_stays_failed(svc, tmp_path, 
 
     assert not acquired
     assert svc._read_status("nh-race")["status"] == "FAILED"
+
+
+def test_a_worker_outlasts_a_short_s3_outage(svc, tmp_path, monkeypatch):
+    _seed(svc, "nh-outage", started_at=_ago(minutes=1))
+    acquired, waited = [], []
+    monkeypatch.setattr("src.service.codekb_service.time.sleep", waited.append)
+    _fail_reads(svc, monkeypatch, times=6)
+
+    svc._run_pipeline(
+        "nh-outage", tmp_path / "nh-outage", False, False, lambda: acquired.append(1)
+    )
+
+    assert acquired
+    assert sum(waited) >= 15
+
+
+def test_delete_from_the_list_applies_the_stale_check(svc):
+    # The list page deletes without reading the space's status first.
+    _seed(svc, "nh6", started_at=_ago(hours=13))
+
+    svc.mark_space_deleting("nh6")
+
+    assert svc._read_status("nh6")["status"] == "DELETING"
+
+
+def test_delete_still_refuses_a_live_run(svc):
+    _seed(svc, "nh7", started_at=_ago(minutes=1))
+
+    with pytest.raises(SpaceBusyError):
+        svc.mark_space_deleting("nh7")
+
+    assert svc._read_status("nh7")["status"] == "ANALYZING"
+
+
+def test_a_conflicting_write_does_not_fail_the_status_read(svc, monkeypatch):
+    # S3 answers 409 while another conditional write to the key is in flight.
+    _seed(svc, "nh8", started_at=_ago(hours=13))
+
+    def conflict(space_id, status, *, if_match=None):
+        raise ClientError(
+            {"Error": {"Code": "ConditionalRequestConflict", "Message": "x"}}, "PutObject"
+        )
+
+    monkeypatch.setattr(svc, "_write_status", conflict)
+
+    status = svc.get_analysis_status("nh8")
+
+    assert status["status"] == "ANALYZING"
+    assert "error" not in status
