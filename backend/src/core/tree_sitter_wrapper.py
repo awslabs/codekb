@@ -289,6 +289,9 @@ class TreeSitterWrapper:
 
         self.parsers: Dict[str, Any] = {}
         self.language_parsers: Dict[str, BaseLanguageParser] = {}
+        # .tsx files need the TSX grammar (TypeScript plus JSX). They are still
+        # the "typescript" language and share its component extractor.
+        self._tsx_parser: Any = None
         self.supported_languages = get_config("analysis.supported_languages", {})
         self.max_ast_depth = get_positive_int("analysis.max_ast_depth")
         self._initialize_parsers()
@@ -320,6 +323,11 @@ class TreeSitterWrapper:
                 logger.debug("Initialized TypeScript parser successfully")
             except Exception as e:
                 logger.error(f"Failed to initialize TypeScript parser: {e}")
+            try:
+                self._tsx_parser = Parser(Language(tree_sitter_typescript.language_tsx()))
+                logger.debug("Initialized TSX parser successfully")
+            except Exception as e:
+                logger.error(f"Failed to initialize TSX parser (using TypeScript for .tsx): {e}")
 
         # Initialize JavaScript parser
         if "javascript" in self.supported_languages and JAVASCRIPT_AVAILABLE:
@@ -506,8 +514,16 @@ class TreeSitterWrapper:
             if language in ("c", "cpp"):
                 source_code = _sanitize_c_family_source(source_code)
 
-            # Parse with Tree-sitter
+            # Parse with Tree-sitter. The TypeScript grammar has no JSX, so a
+            # .tsx file gets the TSX grammar (which in turn rejects the
+            # `<T>value` assertion that plain .ts files may use).
             parser = self.parsers[language]
+            if (
+                language == "typescript"
+                and file_path.suffix.lower() == ".tsx"
+                and self._tsx_parser is not None
+            ):
+                parser = self._tsx_parser
             try:
                 tree = parser.parse(source_code)
                 root_node = tree.root_node
