@@ -8,6 +8,7 @@ Used by:
 
 from __future__ import annotations
 
+import copy
 import ipaddress
 import json
 import ntpath
@@ -29,7 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple
 from urllib.parse import unquote, urlparse
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from ..analysis.orchestrator import AnalysisOrchestrator, AnalysisContext
 from ..analysis.git_ops import redact_git_url, run_git
@@ -1365,9 +1366,13 @@ class CodeKBService:
         return status
 
     def _read_status_with_etag(
-        self, space_id: str
+        self, space_id: str, *, raise_errors: bool = False
     ) -> tuple[dict[str, Any] | None, str | None]:
-        """Read status.json plus its S3 ETag, for a conditional claim write."""
+        """Read status.json plus its S3 ETag, for a conditional claim write.
+
+        A failed read returns ``(None, None)`` like a missing record, unless
+        ``raise_errors`` is set.
+        """
         bucket_name = self.kb_manager._get_s3_bucket()
         key = f"spaces/{space_id}/status.json"
         logger.debug(f"s3.get_object status: s3://{bucket_name}/{key}")
@@ -1383,6 +1388,8 @@ class CodeKBService:
             logger.debug(f"s3.get_object status NoSuchKey: s3://{bucket_name}/{key}")
             return None, None
         except Exception as e:
+            if raise_errors:
+                raise
             logger.warning(f"s3.get_object status failed for s3://{bucket_name}/{key}: {e}")
             return None, None
 
@@ -1397,8 +1404,14 @@ class CodeKBService:
             # Space must exist to delete it
             raise SpaceNotFoundError(space_id)
 
-        if current.get("status") in ("ANALYZING", "SUMMARIZING", "REFRESHING"):
-            raise SpaceBusyError(space_id)
+        busy = ("ANALYZING", "SUMMARIZING", "REFRESHING")
+        if current.get("status") in busy:
+            # A run that stopped without a trace is only noticed by the stale
+            # check, and the space list deletes without reading the status first.
+            self.get_analysis_status(space_id)
+            current = self._read_status(space_id) or current
+            if current.get("status") in busy:
+                raise SpaceBusyError(space_id)
 
         now = datetime.now(timezone.utc).isoformat()
         current.update({
@@ -1840,6 +1853,38 @@ class CodeKBService:
 
     # ── unified pipeline ────────────────────────────────────────────────
 
+    # Pauses between attempts to claim a run, about a minute in all: long enough
+    # for a passing S3 error to clear.
+    _CLAIM_RETRY_DELAYS = (1, 2, 4, 8, 16, 30)
+
+    def _claim_first_run(self, space_id: str) -> bool:
+        """Write a new worker's first heartbeat, unless its run is already over.
+
+        A worker can start after the stale check failed its run, and the space
+        may then be under deletion or gone; writing ANALYZING would bring it
+        back. The heartbeat is conditional on the record just read, so it cannot
+        cross that check or a delete.
+        """
+        record = self._read_status(space_id)
+        if record is not None and record.get("status") not in ("ANALYZING", "FAILED", "DELETING"):
+            return True
+        for delay in (*self._CLAIM_RETRY_DELAYS, None):
+            try:
+                record, etag = self._read_status_with_etag(space_id, raise_errors=True)
+                if record is None or record.get("status") != "ANALYZING":
+                    return False
+                record["updated_at"] = datetime.now(timezone.utc).isoformat()
+                self._write_status(space_id, record, if_match=etag)
+                return True
+            except (BotoCoreError, ClientError) as err:
+                if isinstance(err, ClientError):
+                    if err.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+                        return False  # deleted between the read and the write
+                logger.warning(f"[worker] Could not claim the run for {space_id}: {err}")
+                if delay is not None:
+                    time.sleep(delay)
+        return False  # nothing written; the stale check fails the run later
+
     def _run_pipeline(
         self,
         space_id: str,
@@ -1871,7 +1916,6 @@ class CodeKBService:
         # A working tree left by an earlier attempt (killed container, retried
         # submission) would otherwise be cloned into and confuse the analysis.
         discard_directory(source_dir)
-        source_dir.mkdir(parents=True, exist_ok=True)
 
         # Ask for room before the clone or unzip: one of the two places the local
         # cache grows. make_room only enforces the size ceiling against existing cache
@@ -1880,6 +1924,14 @@ class CodeKBService:
         self.source_provider.make_room(incoming_space_id=space_id)
 
         try:
+            if not self._claim_first_run(space_id):
+                logger.warning(f"[worker] Run for {space_id} already ended; not starting it")
+                return
+
+            # Inside the try: a full disk or an unwritable cache root raises here,
+            # and the handler below must record FAILED rather than leave ANALYZING.
+            source_dir.mkdir(parents=True, exist_ok=True)
+
             # Step 1: Acquire source (git clone or zip extract)
             source_metadata = acquire_source()
             if source_metadata is None:
@@ -3045,7 +3097,7 @@ class CodeKBService:
         SUMMARIZING, or REFRESHING and updated_at is older than 1800s,
         the status is rewritten as FAILED (REFRESH_FAILED for a refresh).
         """
-        status = self._read_status(space_id)
+        status, etag = self._read_status_with_etag(space_id)
         if status:
             # Surface the AWS Bedrock pricing link alongside token usage so the
             # UI can show "see pricing to estimate cost" — we never compute $.
@@ -3061,6 +3113,11 @@ class CodeKBService:
             current_state = status.get("status", "")
             if current_state in ("ANALYZING", "SUMMARIZING", "REFRESHING"):
                 updated_at = status.get("updated_at")
+                if not updated_at and current_state == "ANALYZING":
+                    # A new space's first record has started_at but no updated_at
+                    # until the worker's first step; age it from started_at so a
+                    # worker that stopped before then is still detected.
+                    updated_at = status.get("started_at")
                 if updated_at:
                     try:
                         updated_dt = datetime.fromisoformat(updated_at)
@@ -3078,6 +3135,7 @@ class CodeKBService:
                             # Persist so the space stops being reported
                             # in-progress forever and can be retried.
                             now_iso = datetime.now(timezone.utc).isoformat()
+                            as_read = copy.deepcopy(status)
                             stalled = (
                                 f"step '{current_step}' made no progress for {age_s:.0f}s "
                                 f"(limit {fail_after}s). The worker was interrupted or stalled."
@@ -3094,12 +3152,26 @@ class CodeKBService:
                                 status["failed_at"] = now_iso
                             status["updated_at"] = now_iso
                             status.pop("warning", None)
-                            self._write_status(space_id, status)
-                            logger.error(
-                                f"Stale in-progress flipped to {status['status']} for {space_id}: "
-                                f"status={current_state}, step={current_step}, "
-                                f"age={age_s:.0f}s (limit {fail_after}s)"
-                            )
+                            try:
+                                # Only over the record judged stale: a worker that
+                                # wrote since our read is alive.
+                                self._write_status(space_id, status, if_match=etag)
+                            except ClientError as e:
+                                if self._is_precondition_failed(e):
+                                    return self.get_analysis_status(space_id)
+                                code = e.response.get("Error", {}).get("Code")
+                                if code != "ConditionalRequestConflict":
+                                    raise
+                                # Another conditional write is in flight: report
+                                # the record as read; the next poll sees the outcome.
+                                status = as_read
+                            else:
+                                logger.error(
+                                    f"Stale in-progress flipped to {status['status']} "
+                                    f"for {space_id}: status={current_state}, "
+                                    f"step={current_step}, age={age_s:.0f}s "
+                                    f"(limit {fail_after}s)"
+                                )
                         elif warn_after > 0 and age_s > warn_after:
                             # Soft warning only — the background worker is likely
                             # still running and will complete. Keep the current
