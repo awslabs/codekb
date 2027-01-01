@@ -2,7 +2,7 @@
 Python-specific parser implementation.
 """
 
-from typing import List, Optional, Any
+from typing import Dict, List, Optional, Any, Set
 from pathlib import Path
 
 from .base_parser import BaseLanguageParser
@@ -43,6 +43,8 @@ class PythonParser(BaseLanguageParser):
         """Extract components from Python syntax tree."""
         components: List[Component] = []
         source_lines = source_code.decode("utf-8").split("\n")
+        # Local to this file: parsers are shared between threads.
+        callable_names: Dict[int, Set[str]] = {}
 
         def extract_from_node(node: Any, parent_component: Optional[str] = None) -> None:
             if node.type == "function_definition":
@@ -70,7 +72,7 @@ class PythonParser(BaseLanguageParser):
 
             elif node.type == "assignment":
                 component = self._extract_variable_component(
-                    node, source_lines, file_path, parent_component
+                    node, source_lines, file_path, parent_component, callable_names
                 )
                 if component:
                     components.append(component)
@@ -216,7 +218,12 @@ class PythonParser(BaseLanguageParser):
             return None
 
     def _extract_variable_component(
-        self, node: Any, source_lines: List[str], file_path: Path, parent_component: Optional[str]
+        self,
+        node: Any,
+        source_lines: List[str],
+        file_path: Path,
+        parent_component: Optional[str],
+        callable_names: Dict[int, Set[str]],
     ) -> Optional[Component]:
         """Extract Python variable/constant component."""
         try:
@@ -240,8 +247,14 @@ class PythonParser(BaseLanguageParser):
                 if right_node.type == "lambda":
                     is_function = True
                     parameters = self._extract_lambda_parameters(right_node, source_lines)
-                elif right_node.type in ["identifier", "attribute"] and self._is_function_reference(
-                    right_node, source_lines
+                elif (
+                    right_node.type in ["identifier", "attribute"]
+                    and self._is_function_reference(right_node, source_lines)
+                    # A local the function never calls holds a value:
+                    # `method = request.method` is not a method.
+                    and not self._is_uncalled_local(
+                        node, variable_name, source_lines, callable_names
+                    )
                 ):
                     is_function = True
 
@@ -298,3 +311,56 @@ class PythonParser(BaseLanguageParser):
             return any(indicator in text for indicator in function_indicators)
         except Exception:
             return False
+
+    def _is_uncalled_local(
+        self,
+        node: Any,
+        name: str,
+        source_lines: List[str],
+        callable_names: Dict[int, Set[str]],
+    ) -> bool:
+        """True for a local of a def that nothing inside that def calls.
+
+        ``callable_names`` caches, for the file being parsed, the names that
+        keep the old rule in each def, so every def is walked once.
+        """
+        scope = node.parent
+        while scope and scope.type not in ("function_definition", "class_definition"):
+            scope = scope.parent
+        if not scope or scope.type != "function_definition":
+            return False
+        names = callable_names.get(scope.start_byte)
+        if names is None:
+            names = callable_names[scope.start_byte] = self._callable_names(scope, source_lines)
+        return name not in names
+
+    def _callable_names(self, scope: Any, source_lines: List[str]) -> Set[str]:
+        """Names inside ``scope`` whose assignments keep the name check.
+
+        A called local keeps it, so the call graph still reaches it. A name
+        declared ``global`` or ``nonlocal`` is not a local. A name that is also
+        bound to a ``def``, ``class`` or lambda keeps it too: retyping the local
+        would change that other component's id.
+        """
+        found: Set[str] = set()
+        stack = list(scope.children)
+        while stack:
+            current = stack.pop()
+            targets: List[Any] = []
+            if current.type == "call":
+                targets = [current.child_by_field_name("function")]
+            elif current.type in ("global_statement", "nonlocal_statement"):
+                targets = current.children
+            elif current.type in ("function_definition", "class_definition"):
+                targets = [current.child_by_field_name("name")]
+            elif current.type == "assignment":
+                value = current.child_by_field_name("right")
+                if value is not None and value.type == "lambda":
+                    targets = [current.child_by_field_name("left")]
+            found.update(
+                self._get_node_text(n, source_lines)
+                for n in targets
+                if n is not None and n.type == "identifier"
+            )
+            stack.extend(current.children)
+        return found

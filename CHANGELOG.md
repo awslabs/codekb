@@ -13,6 +13,16 @@ infrastructure together.
      below (omit any that are empty). On release, rename this section to the new
      version with a date and start a fresh Unreleased section. -->
 ### Fixed
+- A Python local variable assigned from a name was indexed as a method when
+  the value's text contained `method`, `func`, `handler`, `process`,
+  `callback` or `execute` (`method = request.method`,
+  `digest_method = self.default_digest_method`, `name = expr.func.id`).
+  Inside a function body such a name is now a variable (a constant for an
+  upper-case name) unless it is also called inside that function, declared
+  `global` or `nonlocal`, or bound there to a `def`, `class` or lambda. Module
+  and class-level assignments keep the existing rule. A refresh parses only the
+  files that changed, so a space indexed earlier keeps the old type in the other
+  files until it is created again.
 - Upgraded `fastapi` to 0.168.3 to address
   [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r),
   a denial of service through quadratic processing of request parameters.
